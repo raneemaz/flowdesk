@@ -30,6 +30,8 @@ const NotificationsPage = lazy(() => import("@/pages/NotificationsPage").then((m
 const ActivityPage = lazy(() => import("@/pages/ActivityPage").then((m) => ({ default: m.ActivityPage })));
 const LandingPage = lazy(() => import("@/pages/LandingPage").then((m) => ({ default: m.LandingPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const PrivacyPolicyPage = lazy(() => import("@/pages/PrivacyPolicyPage").then((m) => ({ default: m.PrivacyPolicyPage })));
+const TermsPage = lazy(() => import("@/pages/TermsPage").then((m) => ({ default: m.TermsPage })));
 const RegisterPage = lazy(() => import("@/pages/RegisterPage").then((m) => ({ default: m.RegisterPage })));
 const RequestDetailPage = lazy(() => import("@/pages/RequestDetailPage").then((m) => ({ default: m.RequestDetailPage })));
 const RequestListPage = lazy(() => import("@/pages/RequestListPage").then((m) => ({ default: m.RequestListPage })));
@@ -46,6 +48,8 @@ export const router = createBrowserRouter([
   { path: "/welcome", element: standalone(<LandingPage />) },
   { path: "/login", element: standalone(<LoginPage />) },
   { path: "/register", element: standalone(<RegisterPage />) },
+  { path: "/privacy", element: standalone(<PrivacyPolicyPage />) },
+  { path: "/terms", element: standalone(<TermsPage />) },
   {
     element: <ProtectedRoute />,
     children: [

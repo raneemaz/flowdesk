@@ -30,6 +30,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Run as an unprivileged user, not root: if the app is ever compromised the
+# attacker can't modify the image's files or system packages. A home
+# directory is needed for WeasyPrint/fontconfig's cache.
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin flowdesk
+USER flowdesk
+
 ENV FLASK_ENV=production
 EXPOSE 10000
 

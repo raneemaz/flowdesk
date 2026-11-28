@@ -16,6 +16,21 @@
       "port": 5173
     },
     {
+      "name": "flowdesk-frontend-preview",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "preview",
+        "--",
+        "--port",
+        "4173",
+        "--strictPort"
+      ],
+      "port": 4173
+    },
+    {
       "name": "tweakcn",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

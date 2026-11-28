@@ -1,9 +1,9 @@
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify, request, session
 from pydantic import ValidationError
 
 from app.auth.decorators import csrf_protect, login_required
 from app.auth.schemas import ChangePasswordRequest, LoginRequest, RegisterRequest, UpdateProfileRequest
-from app.auth.service import authenticate_user, create_session, destroy_session, register_user
+from app.auth.service import authenticate_user, create_session, destroy_session, password_fingerprint, register_user
 from app.auth.turnstile import require_turnstile
 from app.errors import APIError, validation_error_details
 from app.extensions import db, limiter
@@ -140,6 +140,9 @@ def post_change_password():
         )
     g.current_user.set_password(data.new_password)
     db.session.commit()
+    # Every other session now fails login_required's fingerprint check;
+    # keep this one signed in by moving it to the new fingerprint.
+    session["pw_fp"] = password_fingerprint(g.current_user)
     return jsonify({"success": True, "message": "Password changed", "data": None}), 200
 
 

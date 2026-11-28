@@ -73,6 +73,18 @@ describe("SettingsPage", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Acme Inc");
   });
 
+  it("links to the Privacy Policy and Terms from a Legal section, for every role", async () => {
+    mockAuthenticated("employee");
+    renderPage("/settings?section=legal");
+
+    expect(await screen.findByRole("heading", { name: "Privacy and terms" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Legal" })).toHaveAttribute("aria-current", "page");
+    const privacy = screen.getByRole("link", { name: /Privacy Policy/ });
+    expect(privacy).toHaveAttribute("href", "/privacy");
+    expect(privacy).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: /Terms of Service/ })).toHaveAttribute("href", "/terms");
+  });
+
   it("shows an employee a read-only organization profile and no Members section", async () => {
     mockAuthenticated("employee");
     renderPage();

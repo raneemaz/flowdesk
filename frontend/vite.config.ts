@@ -1,10 +1,43 @@
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
+// Content-Security-Policy for the built app, injected as a <meta> tag so
+// it can name the API's origin (VITE_API_BASE_URL), which differs per
+// deployment. Build-only: the dev server relies on inline scripts for hot
+// reload. frame-ancestors can't be set from a <meta> tag, so vercel.json
+// sends it (with the other security headers) as a real header.
+function contentSecurityPolicy(mode: string): Plugin {
+  const env = loadEnv(mode, process.cwd(), "VITE_");
+  const apiOrigin = env.VITE_API_BASE_URL?.startsWith("http") ? new URL(env.VITE_API_BASE_URL).origin : "";
+  const policy = [
+    "default-src 'self'",
+    // Cloudflare Turnstile (sign-in bot check) and Web Analytics beacon.
+    "script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com",
+    "frame-src https://challenges.cloudflare.com",
+    "connect-src 'self' https://cloudflareinsights.com" + (apiOrigin ? ` ${apiOrigin}` : ""),
+    // Inline style attributes (charts, progress bars) need 'unsafe-inline';
+    // styles can't run code, scripts stay locked down above.
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "media-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+  return {
+    name: "flowdesk-csp",
+    apply: "build",
+    transformIndexHtml: () => [
+      { tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: policy }, injectTo: "head-prepend" },
+    ],
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), tailwindcss(), contentSecurityPolicy(mode)],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
@@ -22,4 +55,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

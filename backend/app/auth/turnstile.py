@@ -39,8 +39,10 @@ def _reject() -> APIError:
 
 
 def _client_ip() -> str | None:
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    return forwarded.split(",")[0].strip() or request.remote_addr
+    # remote_addr, not the raw X-Forwarded-For header: the header's first
+    # entry is whatever the client chose to send. ProxyFix (app/__init__.py)
+    # already resolves the real visitor IP from trusted proxy hops.
+    return request.remote_addr
 
 
 def _siteverify(secret: str, token: str, remote_ip: str | None) -> dict:
