@@ -3,11 +3,12 @@ import { useSearchParams } from "react-router-dom";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { canInviteEmployees } from "@/features/employees/permissions";
 import { AccountSettings } from "@/features/settings/AccountSettings";
+import { LegalSettings } from "@/features/settings/LegalSettings";
 import { MembersSettings } from "@/features/settings/MembersSettings";
 import { OrganizationSettings } from "@/features/settings/OrganizationSettings";
 import { cn } from "@/lib/utils";
 
-type Section = "organization" | "members" | "account";
+type Section = "organization" | "members" | "account" | "legal";
 
 // Spec Section 12.2's sidebar "Settings". Sections a viewer can't use
 // aren't shown (Members is Owner/Manager only); the backend enforces
@@ -22,6 +23,7 @@ export function SettingsPage() {
     ...(activeMembership ? [{ id: "organization" as const, label: "Organization" }] : []),
     ...(role && canInviteEmployees(role) ? [{ id: "members" as const, label: "Members" }] : []),
     { id: "account", label: "My account" },
+    { id: "legal", label: "Legal" },
   ];
   const requested = searchParams.get("section") as Section | null;
   const current = sections.find((section) => section.id === requested)?.id ?? sections[0].id;
@@ -31,7 +33,7 @@ export function SettingsPage() {
       <div className="flex max-w-3xl flex-col gap-6">
         <h1 className="text-2xl font-semibold">Settings</h1>
 
-        <nav className="flex gap-1 overflow-x-auto whitespace-nowrap border-b border-border [scrollbar-width:none]" aria-label="Settings sections">
+        <nav className="flex flex-wrap gap-x-1 whitespace-nowrap border-b border-border" aria-label="Settings sections">
           {sections.map((section) => (
             <button
               key={section.id}
@@ -57,6 +59,7 @@ export function SettingsPage() {
           <MembersSettings organizationId={activeMembership.organization.id} viewerRole={activeMembership.role} />
         )}
         {current === "account" && <AccountSettings />}
+        {current === "legal" && <LegalSettings />}
       </div>
     </div>
   );

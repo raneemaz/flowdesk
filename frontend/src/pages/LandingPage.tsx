@@ -4,6 +4,7 @@ import { ArrowRight, Play } from "lucide-react";
 
 import { Logo } from "@/components/Logo";
 import { useAuth } from "@/contexts/AuthContext";
+import { LegalLinks } from "@/features/legal/LegalDocument";
 import { cn } from "@/lib/utils";
 
 // The public front door: what FlowDesk is, real screens, the demo video,
@@ -386,6 +387,7 @@ export function LandingPage() {
         <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm text-foreground/60 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <Logo size={26} />
           <p>Built with Flask, React and PostgreSQL. Screens show Northbeam Digital, a fictional demo company.</p>
+          <LegalLinks />
         </div>
       </footer>
     </div>

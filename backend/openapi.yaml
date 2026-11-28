@@ -4589,6 +4589,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many AI requests from this account (default 10 per hour, 30 per day)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "502":
           description: The AI provider call failed or returned an invalid response - nothing was persisted
           content:
@@ -4779,6 +4785,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           description: Validation failed (missing or empty question)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many AI requests from this account (default 20 per hour, 100 per day)
           content:
             application/json:
               schema:

@@ -1,4 +1,5 @@
 """Shared Flask extension instances, initialized against the app in create_app()."""
+from flask import g
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -47,3 +48,11 @@ limiter = Limiter(key_func=get_remote_address)
 # email links) is reused here rather than a second, near-duplicate env
 # var for the same value.
 cors = CORS()
+
+
+def current_user_key() -> str:
+    """Rate-limit key for signed-in endpoints: the account, not the IP, so
+    a user can't dodge a quota by switching networks and colleagues behind
+    one office IP don't share it. Falls back to the IP if no user is set."""
+    user = getattr(g, "current_user", None)
+    return f"user:{user.id}" if user is not None else get_remote_address()

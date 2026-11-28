@@ -313,6 +313,13 @@ cross-site cookie also needs:
 - `FRONTEND_ORIGIN` set to the real `https://<project>.vercel.app` URL
   once it exists (startup raises `RuntimeError` if unset in production —
   the dev default would otherwise silently become the CORS allow-list)
+- `TRUSTED_PROXY_HOPS=1` (Render's proxy; `2` if Cloudflare also sits in
+  front). Without it every visitor shares the proxy's IP, so one
+  attacker's failed logins lock everyone out. Never set it higher than
+  the real number of proxies, or clients can spoof their IP.
+
+The container runs as an unprivileged `flowdesk` user, not root, and the
+Swagger docs are off in production unless `ENABLE_API_DOCS=true`.
 
 ### Backend (Render)
 

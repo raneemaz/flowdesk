@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
+import { LegalLinks } from "@/features/legal/LegalDocument";
 import { loginSchema, type LoginFormValues } from "@/features/auth/schemas";
 
 interface LocationState {
@@ -119,6 +120,7 @@ export function LoginPage() {
           </Link>
         </p>
       </div>
+      <LegalLinks className="text-xs text-foreground/60" />
     </main>
   );
 }

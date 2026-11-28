@@ -4,6 +4,7 @@ from functools import wraps
 
 from flask import g, request, session
 
+from app.auth.service import password_fingerprint
 from app.errors import APIError
 from app.extensions import db
 from app.models import User, UserStatus
@@ -35,6 +36,14 @@ def login_required(view):
         # logins. This is exactly what a revocable (Redis-backed) session
         # is for.
         if user.status != UserStatus.ACTIVE:
+            raise APIError("Authentication required.", status_code=401, code="UNAUTHENTICATED")
+
+        # A session from before the latest password change is dead - so
+        # changing a password signs out every other device. Sessions that
+        # predate this check carry no fingerprint and must sign in again.
+        stored = session.get("pw_fp")
+        if not stored or not hmac.compare_digest(stored, password_fingerprint(user)):
+            session.clear()
             raise APIError("Authentication required.", status_code=401, code="UNAUTHENTICATED")
 
         g.current_user = user

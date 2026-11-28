@@ -3,6 +3,7 @@
 This is the human-readable companion to the contract in
 [`backend/openapi.yaml`](../backend/openapi.yaml), served live at
 `GET /api/v1/openapi.json` (interactive docs at `GET /api/v1/docs`).
+Both are served outside production only, unless `ENABLE_API_DOCS=true`.
 Update **both** whenever an endpoint is added or changed — mandatory rule
 #6 in the specification (Section 32).
 
@@ -122,6 +123,23 @@ version:
 - `POST /auth/login` and `POST /auth/register` are rate-limited per IP
   (FD-064, Section 13's security checklist) — 10/minute and 5/hour
   respectively — returning `429 TOO_MANY_REQUESTS` once exceeded.
+  Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to the number of
+  proxies in front of the app (1 on Render) so "per IP" means the
+  visitor's address, not the proxy's.
+- Changing the password (`POST /auth/change-password`) signs out every
+  other session for that account; the session that made the change
+  stays signed in. Any other session's next request gets
+  `401 UNAUTHENTICATED`.
+- The metered AI endpoints (`POST .../ai-assistant/ask` and
+  `POST .../ai-reports/generate`) are rate-limited per account —
+  20/hour and 100/day, and 10/hour and 30/day by default
+  (`AI_ASK_RATE_LIMIT`, `AI_REPORT_RATE_LIMIT`) — returning
+  `429 TOO_MANY_REQUESTS` once exceeded. Only callers who pass the
+  permission check are counted.
+- Every API response carries `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
+  and `Cache-Control: no-store` (plus HSTS over HTTPS).
 
 **Registration (FD-009) does not start a session.** `POST /auth/register`
 only creates the `User` row and returns it; the caller must then call

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
+import { LegalLinks } from "@/features/legal/LegalDocument";
 import { registerSchema, type RegisterFormValues } from "@/features/auth/schemas";
 
 export function RegisterPage() {
@@ -108,6 +109,18 @@ export function RegisterPage() {
           <Button type="submit" disabled={isSubmitting}>
             {isSubmitting ? "Creating account…" : "Create account"}
           </Button>
+
+          <p className="text-xs leading-5 text-muted-foreground">
+            By creating an account, you agree to the{" "}
+            <Link to="/terms" className="text-primary underline">
+              Terms of Service
+            </Link>{" "}
+            and confirm you have read the{" "}
+            <Link to="/privacy" className="text-primary underline">
+              Privacy Policy
+            </Link>
+            .
+          </p>
         </form>
 
         <p className="mt-6 text-sm text-foreground/70">
@@ -117,6 +130,7 @@ export function RegisterPage() {
           </Link>
         </p>
       </div>
+      <LegalLinks className="text-xs text-foreground/60" />
     </main>
   );
 }
