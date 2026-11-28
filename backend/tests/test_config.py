@@ -60,7 +60,11 @@ def test_production_requires_frontend_origin(monkeypatch):
         create_app("production")
 
 
-def test_development_config_has_debug_enabled():
+def test_development_config_has_debug_enabled(monkeypatch):
+    # The development config reads DATABASE_URL, which a local .env usually
+    # provides but CI doesn't (it only sets TEST_DATABASE_URL). Building the
+    # app never connects, so any well-formed URL will do.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example")
     app = create_app("development")
 
     assert app.config["DEBUG"] is True
