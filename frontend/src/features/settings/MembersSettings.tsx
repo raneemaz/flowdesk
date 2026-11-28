@@ -120,6 +120,7 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
                   <div className="min-w-0">
                     {canManage && isActive ? (
                       <Select
+                        name={`role-${member.membership_id}`}
                         aria-label={`Role for ${member.name}`}
                         value={member.role}
                         disabled={roleMutation.isPending}

@@ -108,20 +108,20 @@ export function OrganizationSettings({ organization, role }: { organization: Org
       </div>
 
       <Field id="org-name" label="Name" error={errors.name?.message} hint={ownerOnlyHint}>
-        <Input id="org-name" disabled={disabled("name")} {...register("name")} />
+        <Input id="org-name" autoComplete="organization" disabled={disabled("name")} {...register("name")} />
       </Field>
 
       <div className="grid gap-5 sm:grid-cols-2">
         <Field id="org-email" label="Contact email" error={errors.email?.message}>
-          <Input id="org-email" type="email" disabled={disabled("email")} {...register("email")} />
+          <Input id="org-email" type="email" autoComplete="work email" disabled={disabled("email")} {...register("email")} />
         </Field>
         <Field id="org-phone" label="Phone" error={errors.phone?.message}>
-          <Input id="org-phone" disabled={disabled("phone")} {...register("phone")} />
+          <Input id="org-phone" type="tel" autoComplete="work tel" disabled={disabled("phone")} {...register("phone")} />
         </Field>
       </div>
 
       <Field id="org-address" label="Address" error={errors.address?.message}>
-        <Textarea id="org-address" rows={3} disabled={disabled("address")} {...register("address")} />
+        <Textarea id="org-address" rows={3} autoComplete="street-address" disabled={disabled("address")} {...register("address")} />
       </Field>
 
       <div className="grid gap-5 sm:grid-cols-3">

@@ -77,7 +77,7 @@ export function CreateOrganizationPage() {
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="email">Business email (optional)</Label>
-            <Input id="email" type="email" aria-invalid={errors.email ? "true" : "false"} {...register("email")} />
+            <Input id="email" type="email" autoComplete="work email" aria-invalid={errors.email ? "true" : "false"} {...register("email")} />
             {errors.email && <p className="text-sm text-destructive">{errors.email.message}</p>}
           </div>
 

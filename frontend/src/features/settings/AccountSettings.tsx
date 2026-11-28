@@ -79,7 +79,7 @@ function ProfileForm() {
 }
 
 function PasswordForm() {
-  const { csrfToken } = useAuth();
+  const { user, csrfToken } = useAuth();
   const [changed, setChanged] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const {
@@ -115,6 +115,10 @@ function PasswordForm() {
   return (
     <form className="flex flex-col gap-5 rounded-md border border-border bg-card p-4 sm:p-6" onSubmit={handleSubmit(onSubmit)} noValidate>
       <h2 className="text-lg font-medium">Change password</h2>
+      {/* Hidden account name, so password managers know which login the
+          new password belongs to (and the browser's accessibility check
+          for password forms without a username field is satisfied). */}
+      <input type="text" id="account-username" autoComplete="username" value={user?.email ?? ""} readOnly hidden />
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="current-password">Current password</Label>
         <Input id="current-password" type="password" autoComplete="current-password" {...register("current_password")} />
