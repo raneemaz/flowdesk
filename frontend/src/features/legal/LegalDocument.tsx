@@ -2,7 +2,6 @@ import { useEffect, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { Logo } from "@/components/Logo";
-import { LEGAL_CONTACT_EMAIL } from "@/features/legal/legal";
 
 export type LegalSection = { id: string; heading: string; body: ReactNode };
 
@@ -113,10 +112,4 @@ export function LegalLinks({ className = "" }: { className?: string }) {
   );
 }
 
-export function ContactEmail() {
-  if (!LEGAL_CONTACT_EMAIL) {
-    // Visible on purpose: a policy without a working contact isn't ready to publish.
-    return <strong>[contact email not set: VITE_LEGAL_CONTACT_EMAIL]</strong>;
-  }
-  return <a href={`mailto:${LEGAL_CONTACT_EMAIL}`}>{LEGAL_CONTACT_EMAIL}</a>;
-}
+export { ContactEmail } from "@/features/legal/ContactEmail";
