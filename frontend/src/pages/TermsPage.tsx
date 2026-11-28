@@ -28,7 +28,7 @@ const SECTIONS: LegalSection[] = [
       <ul>
         <li>You must be at least 16 and give accurate account details.</li>
         <li>
-          Keep your password secret and tell us at <ContactEmail /> if you think someone else has used your account.
+          Keep your password secret and tell us at <ContactEmail subject="FlowDesk question" /> if you think someone else has used your account.
           You are responsible for what happens under your account.
         </li>
         <li>One person per account: don’t share sign-ins.</li>
@@ -126,7 +126,7 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          You can stop using FlowDesk at any time, and ask us to delete your account at <ContactEmail />. We may suspend or
+          You can stop using FlowDesk at any time, and ask us to delete your account at <ContactEmail subject="FlowDesk question" />. We may suspend or
           close an account that breaks these terms, or where we must to protect the service, other users, or to follow
           the law. Where reasonable we will tell you first and give you a chance to export your data.
         </p>
@@ -169,7 +169,7 @@ const SECTIONS: LegalSection[] = [
     heading: "Contact",
     body: (
       <p>
-        Questions about these terms: <ContactEmail />.
+        Questions about these terms: <ContactEmail subject="FlowDesk question" />.
       </p>
     ),
   },

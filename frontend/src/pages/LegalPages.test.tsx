@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -41,11 +41,30 @@ describe("legal pages", () => {
     expect(screen.getAllByText(/Anthropic/).length).toBeGreaterThan(0);
   });
 
-  it("gives a working email link for privacy requests", () => {
+  it("opens a new email to the support address when it is clicked", () => {
     renderAt("/privacy");
-    const links = screen.getAllByRole("link", { name: "flowdesk.support.fd@gmail.com" });
-    expect(links.length).toBeGreaterThan(0);
-    expect(links[0]).toHaveAttribute("href", "mailto:flowdesk.support.fd@gmail.com");
+    const link = screen.getAllByRole("link", { name: /flowdesk\.support\.fd@gmail\.com/ })[0];
+    const href = new URL(link.getAttribute("href")!);
+    expect(href.origin).toBe("https://mail.google.com");
+    expect(href.searchParams.get("view")).toBe("cm");
+    expect(href.searchParams.get("to")).toBe("flowdesk.support.fd@gmail.com");
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("offers other ways to email from the arrow beside the address", async () => {
+    renderAt("/privacy");
+    await userEvent.click(screen.getAllByRole("button", { name: "Other ways to email us" })[0]);
+
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Default email app" })).toHaveAttribute(
+      "href",
+      "mailto:flowdesk.support.fd@gmail.com?subject=FlowDesk%20privacy%20request",
+    );
+    expect(within(menu).getByRole("menuitem", { name: "Outlook" })).toHaveAttribute("target", "_blank");
+    expect(within(menu).getByRole("menuitem", { name: "Copy address" })).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("links between the two documents", async () => {
