@@ -1,75 +1,11 @@
 # FlowDesk
 
-Business Operations Platform for Small Businesses — a multi-tenant SaaS that
-centralizes employees, customers, tasks, invoices, and daily operational
-activity into one workspace, with role-specific dashboards, workflow
-management, analytics, notifications, and AI-generated weekly business
-summaries grounded in real platform data.
+A workspace for small businesses: tasks, customers, invoices and team in one place.
 
-FlowDesk is built to be generic enough for consulting agencies, marketing
-agencies, small retail businesses, IT companies, service providers, and
-small administrative teams — it is not designed around a single industry.
-
-The full product specification and development backlog is the single
-source of truth for this project: [`docs/FlowDesk_Specification.md`](docs/FlowDesk_Specification.md).
-
-## Architecture
-
-Modular monolith: one deployable Flask backend organized into domain
-blueprints, paired with a React + TypeScript SPA frontend.
-
-| Layer | Technology |
-|---|---|
-| Frontend | React + TypeScript + Vite, Tailwind CSS + shadcn/ui, TanStack Query |
-| Backend | Python Flask (Blueprints), SQLAlchemy, Alembic/Flask-Migrate |
-| Database | PostgreSQL |
-| Background jobs | Celery + Redis |
-| PDF generation | WeasyPrint |
-| Testing | Pytest (backend), Vitest + React Testing Library + Playwright (frontend) |
-
-See Section 9 of the specification for the complete architecture, domain
-boundaries, and repository layout.
-
-## Repository layout
-
-```text
-flowdesk/
-  README.md
-  .gitignore
-  .env.example
-  docker-compose.yml   # Postgres + Redis for local dev (FD-006)
-  docker/
-    postgres-initdb/    # creates the second (test) database on first boot
-  docs/
-    FlowDesk_Specification.md
-    API.md               # API conventions (versioning, envelopes, pagination, status codes)
-    DATABASE.md           # Schema conventions + table-by-table reference
-  backend/            # Flask API (set up in FD-002+)
-  frontend/           # React + TypeScript SPA (set up in FD-003+)
-```
-
-`backend/` has a working Flask application skeleton with a live PostgreSQL
-connection and migration pipeline (FD-002, FD-004, FD-005); `frontend/`
-has a working Vite + React + TypeScript skeleton (FD-003).
-
-## Development workflow
-
-**Branching:** create a branch per backlog task, named `fd-<id>-<short-description>`
-(e.g. `fd-002-flask-app-factory`). Merge into `main` once the task's
-acceptance criteria are verified.
-
-**Commits:** write commit messages that describe *why* a change was made,
-referencing the backlog task ID (e.g. `FD-002: add Flask application
-factory and per-env config`). Keep commits scoped to a single task where
-possible.
-
-**Task tracking:** backlog task status follows
-`Backlog → Ready → In Progress → In Review → Blocked → Done`. A task is
-only marked Done once every acceptance criterion in the specification has
-been verified by running its tests — see Section 31 of the specification.
+Built with React, Flask and PostgreSQL.
 
 ## Getting started
 
-Backend setup, running, and testing instructions are in
-[`backend/README.md`](backend/README.md); frontend instructions are in
-[`frontend/README.md`](frontend/README.md).
+1. Copy `.env.example` to `.env` and fill it in.
+2. Start the backend: see [`backend/README.md`](backend/README.md).
+3. Start the frontend: see [`frontend/README.md`](frontend/README.md).
