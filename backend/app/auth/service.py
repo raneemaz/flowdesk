@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 
 from flask import current_app, session
@@ -88,9 +89,20 @@ def create_session(user: User) -> str:
     current_app.session_interface.regenerate(session)
     session.permanent = True
     session["user_id"] = str(user.id)
+    session["pw_fp"] = password_fingerprint(user)
     csrf_token = secrets.token_urlsafe(32)
     session["csrf_token"] = csrf_token
     return csrf_token
+
+
+def password_fingerprint(user: User) -> str:
+    """A short digest of the user's current password hash, stored in each
+    session at sign-in. Changing the password changes the hash (Argon2
+    salts every hash), so every session created before the change stops
+    matching and is rejected by login_required - signing out other
+    devices without needing to track sessions per user. The session data
+    lives server-side in Redis; the hash itself never leaves the server."""
+    return hashlib.sha256(user.password_hash.encode()).hexdigest()[:32]
 
 
 def destroy_session() -> None:
