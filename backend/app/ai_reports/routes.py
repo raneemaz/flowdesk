@@ -44,6 +44,7 @@ from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission, PermissionScope
 from app.errors import APIError, validation_error_details
+from app.extensions import current_user_key, limiter
 
 ai_reports_bp = Blueprint("ai_reports", __name__)
 
@@ -57,6 +58,9 @@ def _require_full_scope(scope: PermissionScope) -> None:
 @login_required
 @csrf_protect
 @require_permission(Permission.ANALYTICS_VIEW)
+# Each call is billed by Anthropic: cap it per account, counted only for
+# callers who passed the permission check above.
+@limiter.limit(lambda: current_app.config["AI_REPORT_RATE_LIMIT"], key_func=current_user_key)
 def post_generate_ai_report(organization_id):
     _require_full_scope(g.permission_scope)
 

@@ -1,7 +1,8 @@
 """Flask application factory."""
 import os
 
-from flask import Flask
+from flask import Flask, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.activity.routes import activity_bp
 from app.ai_assistant.routes import ai_assistant_bp
@@ -15,7 +16,7 @@ from app.departments.routes import departments_bp
 from app.docs.routes import build_swagger_ui_blueprint, docs_bp
 from app.employees.routes import employees_bp
 from app.errors import register_error_handlers
-from app.extensions import db, limiter, migrate, sess
+from app.extensions import cors, db, limiter, migrate, sess
 from app.health.routes import health_bp
 from app.invitations.routes import invitations_bp
 from app.invoices.routes import invoices_bp
@@ -54,16 +55,56 @@ def create_app(config_name=None):
     # checks above already give SECRET_KEY/DATABASE_URL/SMTP_HOST.
     if config_name == "production" and not os.environ.get("REDIS_URL"):
         raise RuntimeError("REDIS_URL must be set in the environment for production (sessions, rate limiting).")
+    # FD-065: the dev default (localhost:5173) would otherwise silently
+    # become production's own CORS allow-list, blocking the real
+    # frontend origin entirely rather than failing at startup with a
+    # clear message.
+    if config_name == "production" and not os.environ.get("FRONTEND_ORIGIN"):
+        raise RuntimeError("FRONTEND_ORIGIN must be set in the environment for production (CORS).")
+
+    # Behind Render's (and optionally Cloudflare's) proxy, request.remote_addr
+    # is the proxy, not the visitor - so every caller would share one rate-
+    # limit bucket. Trust X-Forwarded-For/-Proto for exactly the number of
+    # proxies in front of the app (TRUSTED_PROXY_HOPS), never more: a value
+    # higher than the real hop count would let a client spoof its own IP.
+    hops = app.config["TRUSTED_PROXY_HOPS"]
+    if hops:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops)
 
     db.init_app(app)
     migrate.init_app(app, db)
     sess.init_app(app)
     limiter.init_app(app)
+    cors.init_app(
+        app,
+        resources={f"{API_PREFIX}/*": {"origins": app.config["FRONTEND_URL"]}},
+        supports_credentials=True,
+        allow_headers=["Content-Type", "X-CSRF-Token"],
+        methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    )
 
     register_error_handlers(app)
     register_blueprints(app)
+    app.after_request(_security_headers)
 
     return app
+
+
+def _security_headers(response):
+    """Baseline browser protections for every API response. The API only
+    ever returns JSON (and invoice PDFs/CSV exports as downloads), so it
+    can deny framing and all content loading outright. The Swagger UI
+    page (non-production only) is left alone - it needs its own scripts."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.path.startswith(API_PREFIX) and not request.path.startswith(f"{API_PREFIX}/docs"):
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        # Tenant data must never sit in a shared or browser cache.
+        response.headers.setdefault("Cache-Control", "no-store")
+    if request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+    return response
 
 
 def register_blueprints(app):
@@ -83,5 +124,8 @@ def register_blueprints(app):
     app.register_blueprint(ai_assistant_bp, url_prefix=API_PREFIX)
     app.register_blueprint(notifications_bp, url_prefix=API_PREFIX)
     app.register_blueprint(health_bp, url_prefix=API_PREFIX)
-    app.register_blueprint(docs_bp, url_prefix=API_PREFIX)
-    app.register_blueprint(build_swagger_ui_blueprint())
+    # The interactive docs map every endpoint - handy in development, but
+    # nothing a production visitor needs. ENABLE_API_DOCS=true opts back in.
+    if app.config["ENABLE_API_DOCS"]:
+        app.register_blueprint(docs_bp, url_prefix=API_PREFIX)
+        app.register_blueprint(build_swagger_ui_blueprint())

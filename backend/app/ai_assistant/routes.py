@@ -12,7 +12,7 @@ by caller scope rather than by a route-level gate.
 here spends real money on an AI provider call, which deserves the
 same forgery protection as a persisted write."""
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from pydantic import ValidationError
 
 from app.ai_assistant.schemas import AskAssistantRequest
@@ -21,6 +21,7 @@ from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
 from app.errors import APIError, validation_error_details
+from app.extensions import current_user_key, limiter
 
 ai_assistant_bp = Blueprint("ai_assistant", __name__)
 
@@ -29,6 +30,9 @@ ai_assistant_bp = Blueprint("ai_assistant", __name__)
 @login_required
 @csrf_protect
 @require_permission(Permission.ANALYTICS_VIEW)
+# Each call is billed by Anthropic: cap it per account, counted only for
+# callers who passed the permission check above.
+@limiter.limit(lambda: current_app.config["AI_ASK_RATE_LIMIT"], key_func=current_user_key)
 def post_ask_assistant(organization_id):
     try:
         body = AskAssistantRequest.model_validate(request.get_json(silent=True) or {})

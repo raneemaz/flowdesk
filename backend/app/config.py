@@ -111,6 +111,26 @@ class Config:
         # ANTHROPIC_API_KEY, there is no startup requirement for them
         # here; Celery only actually connects when a worker/beat
         # process starts.
+        # Cloudflare Turnstile on register/login (app/auth/turnstile.py).
+        # Empty secret = check disabled; set it together with the
+        # frontend's VITE_TURNSTILE_SITE_KEY. TURNSTILE_HOSTNAMES is the
+        # comma-separated list of frontend hostnames a token may come from.
+        self.TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET", "")
+        self.TURNSTILE_HOSTNAMES = os.environ.get("TURNSTILE_HOSTNAMES", "")
+
+        # Number of reverse proxies in front of the app whose
+        # X-Forwarded-For/-Proto headers are trusted (app/__init__.py).
+        # 0 locally; 1 on Render; 2 with Cloudflare in front of Render.
+        self.TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "0"))
+
+        # Per-user caps on the metered AI endpoints (Flask-Limiter syntax),
+        # so one account can't run up the Anthropic bill.
+        self.AI_ASK_RATE_LIMIT = os.environ.get("AI_ASK_RATE_LIMIT", "20 per hour;100 per day")
+        self.AI_REPORT_RATE_LIMIT = os.environ.get("AI_REPORT_RATE_LIMIT", "10 per hour;30 per day")
+
+        # Swagger UI + /openapi.json: on outside production by default.
+        self.ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "true").lower() == "true"
+
         self.CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")
         self.CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
 
@@ -165,12 +185,18 @@ class TestingConfig(Config):
         # instead of connecting when SMTP_HOST is empty.
         self.SMTP_HOST = ""
 
+        # Bot check off for the suite (tests that cover it switch it on
+        # for their own app); never reach Cloudflare from a test run.
+        self.TURNSTILE_SECRET = ""
+        self.TURNSTILE_HOSTNAMES = ""
+
 
 class ProductionConfig(Config):
     def __init__(self):
         super().__init__()
         self.DEBUG = False
         self.SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() == "true"
+        self.ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "false").lower() == "true"
 
 
 CONFIG_BY_NAME = {
