@@ -33,6 +33,11 @@ export function login(input: LoginInput): Promise<LoginResult> {
   return apiFetch<LoginResult>("/auth/login", { method: "POST", body: input });
 }
 
+/** The current session's CSRF token, for a tab that didn't log in itself. */
+export function getCsrfToken(): Promise<{ csrf_token: string }> {
+  return apiFetch<{ csrf_token: string }>("/auth/csrf-token");
+}
+
 export function logout(csrfToken: string): Promise<null> {
   return apiFetch<null>("/auth/logout", { method: "POST", csrfToken });
 }

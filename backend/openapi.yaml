@@ -121,6 +121,40 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 
+  /auth/csrf-token:
+    get:
+      tags: [Auth]
+      summary: Get the current session's CSRF token
+      description: >
+        Returns the CSRF token POST /auth/login issued for this session, so a
+        browser tab that didn't log in itself can make state-changing
+        requests. The token is not rotated by this call. Sent with
+        Cache-Control no-store; only FRONTEND_URL can read the response (CORS).
+      operationId: getAuthCsrfToken
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The session's CSRF token
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [csrf_token]
+                        properties:
+                          csrf_token: { type: string }
+        "401":
+          description: Not authenticated (no session, or the account is no longer active)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /auth/me:
     get:
       tags: [Auth]

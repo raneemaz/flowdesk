@@ -74,3 +74,54 @@ def test_me_after_logout_returns_401_again(client):
     response = client.get("/api/v1/auth/me")
 
     assert response.status_code == 401
+
+
+def test_csrf_token_without_a_session_returns_401(client):
+    response = client.get("/api/v1/auth/csrf-token")
+
+    assert response.status_code == 401
+    assert response.get_json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+def test_csrf_token_returns_the_same_token_login_gave_and_is_not_cached(client):
+    _register(client)
+    login_token = _login(client).get_json()["data"]["csrf_token"]
+
+    response = client.get("/api/v1/auth/csrf-token")
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["csrf_token"] == login_token
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_csrf_token_from_the_endpoint_works_for_a_state_changing_request(client):
+    """A tab that didn't log in itself fetches the token, then saves."""
+    _register(client)
+    _login(client)
+    token = client.get("/api/v1/auth/csrf-token").get_json()["data"]["csrf_token"]
+
+    response = client.patch("/api/v1/auth/me", json={"name": "Ada King"}, headers={"X-CSRF-Token": token})
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["name"] == "Ada King"
+
+
+def test_csrf_token_is_stable_across_requests(client):
+    """Fetching it again mustn't rotate it, or one tab would break another."""
+    _register(client)
+    _login(client)
+
+    first = client.get("/api/v1/auth/csrf-token").get_json()["data"]["csrf_token"]
+    second = client.get("/api/v1/auth/csrf-token").get_json()["data"]["csrf_token"]
+
+    assert first == second
+
+
+def test_csrf_token_after_logout_returns_401(client):
+    _register(client)
+    token = _login(client).get_json()["data"]["csrf_token"]
+    client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": token})
+
+    response = client.get("/api/v1/auth/csrf-token")
+
+    assert response.status_code == 401

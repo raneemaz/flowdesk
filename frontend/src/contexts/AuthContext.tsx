@@ -4,12 +4,10 @@ import * as authApi from "@/api/auth";
 import { ApiError } from "@/api/client";
 import type { UserPublic } from "@/types/user";
 
-// The CSRF token is only ever returned once, in POST /auth/login's
-// response body (docs/API.md) - there is no endpoint that hands it back
-// out again. Without persisting it somewhere JS can read, a page
-// refresh would leave an otherwise-valid session (the HttpOnly cookie
-// survives refreshes just fine) unable to make any state-changing
-// request until the user logs in again.
+// The CSRF token comes back in POST /auth/login's response body, and
+// GET /auth/csrf-token hands the same token out again to a signed-in
+// tab. It's kept in sessionStorage so a page refresh doesn't need that
+// extra request.
 //
 // sessionStorage, not localStorage: it's cleared when the tab closes,
 // matching how long a "page session" should reasonably keep this value
@@ -18,10 +16,9 @@ import type { UserPublic } from "@/types/user";
 // that guidance is about long-lived *auth* tokens replacing the
 // HttpOnly session cookie (e.g. a JWT), not a CSRF token that is
 // useless without that cookie (which JS can never read) alongside it.
-// Known limitation: a second tab opened after login (not itself
-// through a fresh login in that tab) sees the user as authenticated
-// via the cookie but has no CSRF token in its own sessionStorage, so a
-// mutation there (e.g. logout) will fail until that tab's own login.
+// A tab opened after login (a bookmark, a new window) is signed in by
+// the cookie but starts with empty sessionStorage, so it fetches the
+// token from GET /auth/csrf-token before reporting itself authenticated.
 const CSRF_STORAGE_KEY = "flowdesk:csrf_token";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
@@ -49,10 +46,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     authApi
       .getCurrentUser()
-      .then((currentUser) => {
+      .then(async (currentUser) => {
+        let token = sessionStorage.getItem(CSRF_STORAGE_KEY);
+        if (!token) {
+          try {
+            token = (await authApi.getCsrfToken()).csrf_token;
+            sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+          } catch (error) {
+            // Still signed in for reading; saving will fail until the
+            // user logs in again in this tab, as it did before.
+            console.error("Couldn't fetch the CSRF token for this tab.", error);
+          }
+        }
         if (!isMounted) return;
         setUser(currentUser);
-        setCsrfToken(sessionStorage.getItem(CSRF_STORAGE_KEY));
+        setCsrfToken(token);
         setStatus("authenticated");
       })
       .catch(() => {

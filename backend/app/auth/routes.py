@@ -1,3 +1,5 @@
+import secrets
+
 from flask import Blueprint, g, jsonify, request, session
 from pydantic import ValidationError
 
@@ -87,6 +89,34 @@ def post_logout():
 
     body = {"success": True, "message": "Logged out successfully", "data": None}
     return jsonify(body), 200
+
+
+@auth_bp.route("/auth/csrf-token", methods=["GET"])
+@login_required
+def get_csrf_token():
+    """Hands the current session's CSRF token back out. The frontend keeps
+    the token from POST /auth/login in that tab's sessionStorage, so a tab
+    opened later (a bookmark, the launcher, a link) is signed in by cookie
+    but has no token, and every state-changing request from it would be
+    refused. This lets such a tab fetch it.
+
+    Returning the token to a cookie-authenticated GET doesn't weaken the
+    double-submit check: a cross-site page can make the browser send this
+    request but can't read the response, because CORS only lets
+    FRONTEND_URL read API responses. The token stays the same for the
+    life of the session (it's not rotated here), so tabs never invalidate
+    each other's copy."""
+    token = session.get("csrf_token")
+    if not token:
+        # Every session create_session() makes has one; this only covers
+        # a session from before that, so it can still be used.
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+
+    body = {"success": True, "message": "CSRF token retrieved", "data": {"csrf_token": token}}
+    response = jsonify(body)
+    response.headers["Cache-Control"] = "no-store"
+    return response, 200
 
 
 @auth_bp.route("/auth/me", methods=["GET"])

@@ -1713,6 +1713,7 @@ to the current one is `422`. The current session stays signed in.
 | POST | `/api/v1/auth/login` | Verify credentials, start a session, return a CSRF token | FD-010 |
 | POST | `/api/v1/auth/logout` | Destroy the session (requires session + CSRF token) | FD-010 |
 | GET | `/api/v1/auth/me` | Current user's profile (no memberships yet — see below) | FD-011 |
+| GET | `/api/v1/auth/csrf-token` | The current session's CSRF token, for a tab that didn't log in itself | Auth |
 | PATCH | `/api/v1/auth/me` | Change your own display name | Settings |
 | POST | `/api/v1/auth/change-password` | Change your own password (current password required) | Settings |
 | POST | `/api/v1/organizations` | Create a business workspace, creator becomes Owner | FD-013 |
@@ -1789,6 +1790,12 @@ to the current one is `422`. The current session stays signed in.
 | GET | `/api/v1/health` | Liveness + DB connectivity check | FD-002, FD-004 |
 | GET | `/api/v1/openapi.json` | This contract, as JSON | FD-007 |
 | GET | `/api/v1/docs` | Interactive Swagger UI | FD-007 |
+
+**`GET /auth/csrf-token` specifics:**
+- Requires a valid session; no CSRF token needed (it's a read).
+- Returns `{"csrf_token": "..."}`: the same token `POST /auth/login` returned for this session. It isn't rotated, so every tab of one session shares it.
+- Exists because the frontend keeps the token in a tab's `sessionStorage`: a tab opened later is signed in by cookie but has no token, and fetches it here before making any state-changing request.
+- Sent with `Cache-Control: no-store`. Only `FRONTEND_URL` can read API responses (CORS), so another site can't obtain the token through this endpoint.
 
 **`GET /auth/me` specifics:**
 - Requires a valid session (no CSRF token needed — it's a read, not a state change)
