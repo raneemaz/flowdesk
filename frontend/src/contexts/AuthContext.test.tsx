@@ -59,6 +59,51 @@ describe("AuthProvider", () => {
     expect(screen.getByTestId("csrf").textContent).toBe("stored-token");
   });
 
+  it("does not fetch a CSRF token when this tab already has one", async () => {
+    sessionStorage.setItem("flowdesk:csrf_token", "stored-token");
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    const fetchToken = vi.spyOn(authApi, "getCsrfToken");
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("authenticated"));
+    expect(fetchToken).not.toHaveBeenCalled();
+  });
+
+  it("fetches and stores the CSRF token when a signed-in tab has none (e.g. a new tab)", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(authApi, "getCsrfToken").mockResolvedValue({ csrf_token: "fetched-token" });
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("authenticated"));
+    expect(screen.getByTestId("csrf").textContent).toBe("fetched-token");
+    expect(sessionStorage.getItem("flowdesk:csrf_token")).toBe("fetched-token");
+  });
+
+  it("stays signed in without a token if fetching it fails", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(authApi, "getCsrfToken").mockRejectedValue(new Error("network down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("authenticated"));
+    expect(screen.getByTestId("csrf").textContent).toBe("none");
+  });
+
   it("logout clears user/csrf state and calls the logout endpoint with the stored token", async () => {
     sessionStorage.setItem("flowdesk:csrf_token", "stored-token");
     vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
