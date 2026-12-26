@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { generateAIReport, listAIReports } from "@/api/aiReports";
+import { waitForAIJob } from "@/api/aiJobs";
+import { listAIReports, startAIReportGeneration } from "@/api/aiReports";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -44,9 +45,11 @@ export function AIReportsPage() {
     enabled: Boolean(organizationId),
   });
 
+  // The server queues generation as a background AI job (202) and this
+  // polls it until it finishes; a failed job is thrown as an ApiError.
   const generateMutation = useMutation({
-    mutationFn: () =>
-      generateAIReport(
+    mutationFn: async () => {
+      const job = await startAIReportGeneration(
         organizationId,
         {
           period: periodValue.period,
@@ -54,7 +57,9 @@ export function AIReportsPage() {
           period_end: periodValue.period === "custom" ? periodValue.periodEnd : undefined,
         },
         csrfToken ?? "",
-      ),
+      );
+      return waitForAIJob(organizationId, job);
+    },
     onSuccess: () => {
       setIsGenerateOpen(false);
       setPeriodValue(DEFAULT_PERIOD);
@@ -87,6 +92,11 @@ export function AIReportsPage() {
                 </DialogHeader>
                 <div className="flex flex-col gap-4">
                   <PeriodSelector value={periodValue} onChange={setPeriodValue} />
+                  {generateMutation.isPending && (
+                    <p role="status" className="text-sm text-foreground/70">
+                      Generating your report. This can take up to a minute.
+                    </p>
+                  )}
                   {generateMutation.isError && (
                     <p role="alert" className="text-sm text-destructive">
                       {generateMutation.error instanceof ApiError

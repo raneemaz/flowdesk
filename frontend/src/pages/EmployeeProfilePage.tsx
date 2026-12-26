@@ -14,7 +14,7 @@ import { Select } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { EMPLOYEE_STATUS_OPTIONS, ROLE_LABELS } from "@/features/employees/constants";
-import { canManageEmployeeProfile } from "@/features/employees/permissions";
+import { canChangeEmployeeStatus, canManageEmployeeProfile } from "@/features/employees/permissions";
 import { updateEmployeeProfileSchema, type UpdateEmployeeProfileFormValues } from "@/features/employees/schemas";
 
 export function EmployeeProfilePage() {
@@ -35,6 +35,9 @@ export function EmployeeProfilePage() {
   });
 
   const canEdit = Boolean(activeMembership && employee && canManageEmployeeProfile(activeMembership.role, employee.role));
+  // A Manager may edit an Accountant's profile but not their employment
+  // status (Owner-only, spec Section 35 #9).
+  const canEditStatus = Boolean(activeMembership && employee && canChangeEmployeeStatus(activeMembership.role, employee.role));
 
   // Whoever can edit a profile (Owner/Manager) can also always list
   // departments and the full employee directory (both EMPLOYEE_MANAGE
@@ -84,7 +87,7 @@ export function EmployeeProfilePage() {
           job_title: values.job_title || null,
           department_id: values.department_id || null,
           manager_membership_id: values.manager_membership_id || null,
-          status: values.status,
+          ...(canEditStatus ? { status: values.status } : {}),
         },
         csrfToken,
       );
@@ -188,16 +191,18 @@ export function EmployeeProfilePage() {
               </Select>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="status">Employment status</Label>
-              <Select id="status" {...register("status")}>
-                {EMPLOYEE_STATUS_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            {canEditStatus && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="status">Employment status</Label>
+                <Select id="status" {...register("status")}>
+                  {EMPLOYEE_STATUS_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
 
             {formError && (
               <p role="alert" className="text-sm text-destructive">

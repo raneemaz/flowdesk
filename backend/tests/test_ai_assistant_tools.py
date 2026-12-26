@@ -125,6 +125,46 @@ def test_execute_tool_returns_an_error_for_a_disallowed_scope(app):
         assert "active_tasks" not in result
 
 
+def test_execute_tool_manager_overview_has_no_money_totals(app):
+    """F1 / spec Section 35 #9: the assistant's overview tool gives a
+    Manager the operational counts but null money totals."""
+    with app.app_context():
+        org = _make_org("org-tools-mgr-overview")
+        manager = _make_membership(org, "manager-tools-overview@example.com", role=MembershipRole.MANAGER)
+
+        result = execute_tool(
+            "get_overview_metrics",
+            {"period": "custom", "period_start": "2000-01-01", "period_end": "2099-12-31"},
+            organization=org,
+            scope=PermissionScope.FULL,
+            role=MembershipRole.MANAGER,
+            caller_membership_id=manager.id,
+        )
+
+        assert "error" not in result
+        assert result["employee_count"] == 1
+        assert result["monthly_invoiced"] is None
+        assert result["monthly_collected"] is None
+
+
+def test_execute_tool_manager_cannot_use_financial_analytics(app):
+    with app.app_context():
+        org = _make_org("org-tools-mgr-finance")
+        manager = _make_membership(org, "manager-tools-finance@example.com", role=MembershipRole.MANAGER)
+
+        result = execute_tool(
+            "get_financial_analytics",
+            {"period": "current_month"},
+            organization=org,
+            scope=PermissionScope.FULL,
+            role=MembershipRole.MANAGER,
+            caller_membership_id=manager.id,
+        )
+
+        assert "error" in result
+        assert "total_invoiced" not in result
+
+
 def test_execute_tool_employee_performance_forces_own_scope_to_the_caller(app):
     with app.app_context():
         org = _make_org("org-tools-own")
@@ -290,3 +330,54 @@ def test_execute_tool_financial_analytics_never_includes_recent_payments(app):
 
         assert "recent_payments" not in result
         assert result["total_collected"] == "100.00"
+        # F19: revenue comes bucketed, never as one row per payment day.
+        assert "revenue_by_day" not in result
+        assert result["revenue_over_time"]["granularity"] == "day"
+        assert result["revenue_over_time"]["buckets"] == [{"period_start": "2026-01-15", "amount": "100.00"}]
+
+
+def test_execute_tool_financial_analytics_buckets_a_very_long_custom_period(app):
+    """F19: a custom period of any length must give a bounded result."""
+    with app.app_context():
+        org = _make_org("org-tools-longperiod")
+        owner = _make_membership(org, "owner-tools-longperiod@example.com")
+
+        result = execute_tool(
+            "get_financial_analytics",
+            {"period": "custom", "period_start": "0001-01-01", "period_end": "9000-01-01"},
+            organization=org,
+            scope=PermissionScope.FULL,
+            role=MembershipRole.OWNER,
+            caller_membership_id=owner.id,
+        )
+
+        assert "error" not in result
+        assert result["revenue_over_time"]["granularity"] == "month"
+        assert len(result["revenue_over_time"]["buckets"]) <= 60
+
+
+def test_execute_tool_department_analytics_caps_rows_and_clips_names(app):
+    """F19: an Owner who creates many departments with long names can't
+    make every assistant round carry all of them."""
+    with app.app_context():
+        org = _make_org("org-tools-manydepts")
+        owner = _make_membership(org, "owner-tools-manydepts@example.com")
+        for index in range(60):
+            db.session.add(
+                Department(organization_id=org.id, name=f"{index:02d}" + "x" * 250, status=DepartmentStatus.ACTIVE)
+            )
+        db.session.commit()
+
+        result = execute_tool(
+            "get_department_analytics",
+            {"period": "current_month"},
+            organization=org,
+            scope=PermissionScope.FULL,
+            role=MembershipRole.OWNER,
+            caller_membership_id=owner.id,
+        )
+
+        assert len(result["departments"]) == 50
+        # 60 departments plus the "no department" row, 50 listed.
+        assert result["departments_omitted"]["count"] == 11
+        assert all(len(row["department_name"] or "") <= 100 for row in result["departments"])

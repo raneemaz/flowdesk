@@ -2,8 +2,9 @@ import hmac
 import uuid
 from functools import wraps
 
-from flask import g, request, session
+from flask import current_app, g, request, session
 
+from app.auth.guards import session_is_revoked
 from app.auth.service import password_fingerprint
 from app.errors import APIError
 from app.extensions import db
@@ -19,6 +20,12 @@ def login_required(view):
     def wrapped(*args, **kwargs):
         user = None
         raw_user_id = session.get("user_id")
+        # A session ended for good (too many wrong current passwords,
+        # app/auth/guards.py) stays dead even if a concurrent request
+        # re-saved its old data under the same id.
+        if raw_user_id and session_is_revoked():
+            session.clear()
+            raise APIError("Authentication required.", status_code=401, code="UNAUTHENTICATED")
         if raw_user_id:
             try:
                 user_id = uuid.UUID(raw_user_id)
@@ -36,6 +43,13 @@ def login_required(view):
         # logins. This is exactly what a revocable (Redis-backed) session
         # is for.
         if user.status != UserStatus.ACTIVE:
+            raise APIError("Authentication required.", status_code=401, code="UNAUTHENTICATED")
+
+        # Section 35 open decision #2: an address nobody has confirmed
+        # can't be used. Accounts are normally created only by
+        # confirming (app/auth/verification.py); this also covers any
+        # created some other way.
+        if current_app.config["EMAIL_VERIFICATION_REQUIRED"] and user.email_verified_at is None:
             raise APIError("Authentication required.", status_code=401, code="UNAUTHENTICATED")
 
         # A session from before the latest password change is dead - so

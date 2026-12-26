@@ -48,6 +48,19 @@ describe("apiFetch", () => {
     expect(options.headers["X-CSRF-Token"]).toBe("abc123");
   });
 
+  it("sends FormData as-is without a JSON Content-Type", async () => {
+    mockFetchOnce({ success: true, message: "ok", data: null });
+    const body = new FormData();
+    body.append("file", new Blob(["x"], { type: "image/png" }), "logo.png");
+
+    await apiFetch("/organizations/org-1/logo", { method: "POST", body, csrfToken: "abc123" });
+
+    const [, options] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(options.body).toBe(body);
+    expect(options.headers["Content-Type"]).toBeUndefined();
+    expect(options.headers["X-CSRF-Token"]).toBe("abc123");
+  });
+
   it("sends credentials: include on every request", async () => {
     mockFetchOnce({ success: true, message: "ok", data: null });
 

@@ -28,6 +28,24 @@ paths:
         Verifies credentials and starts a server-side (Redis-backed)
         session. Returns a CSRF token that must be sent back as
         X-CSRF-Token on subsequent state-changing authenticated requests.
+        When Cloudflare Turnstile is configured (always in production) the
+        body must carry `turnstile_token` solved for the `login` action.
+        After LOGIN_CHALLENGE_THRESHOLD (default 5) failed logins for one
+        email within LOGIN_CHALLENGE_WINDOW_SECONDS (default 900), counted
+        across all IPs, every login for that email needs a token from the
+        separate, Managed challenge widget (action `login-challenge`,
+        redeemed only with TURNSTILE_CHALLENGE_SECRET), or gets
+        `403 LOGIN_CHALLENGE_REQUIRED`. Separately, once one client
+        network (IPv4 address / IPv6 /64) has that many failures for the
+        email, its next attempts must come at least
+        LOGIN_BACKOFF_BASE_SECONDS x 2^(its failures - threshold) after its
+        own previous failure, never more than LOGIN_BACKOFF_MAX_SECONDS
+        (30), or get `429 LOGIN_TOO_SOON` with a Retry-After header -
+        other networks' failures never delay it. Both are checked before
+        the password. This is never a lockout - the right password with a
+        solved challenge signs in. An
+        account whose address isn't verified gets `403 EMAIL_NOT_VERIFIED`
+        (only after the password was proven correct).
       operationId: postAuthLogin
       requestBody:
         required: true
@@ -66,7 +84,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "403":
-          description: Credentials were correct, but the account is not active
+          description: >
+            Credentials were correct but the account is not active
+            (ACCOUNT_SUSPENDED / ACCOUNT_INACTIVE) or its email address
+            isn't verified (EMAIL_NOT_VERIFIED); the
+            Turnstile check failed (BOT_CHECK_FAILED); or this email is in
+            challenge mode and no solved `login-challenge` token was sent
+            (LOGIN_CHALLENGE_REQUIRED).
           content:
             application/json:
               schema:
@@ -79,6 +103,20 @@ paths:
                       code: ACCOUNT_SUSPENDED
                       message: This account is suspended.
                       details: {}
+                notVerified:
+                  value:
+                    success: false
+                    error:
+                      code: EMAIL_NOT_VERIFIED
+                      message: Confirm your email address before logging in. Use the link we emailed you, or reset your password to get a new link.
+                      details: {}
+                challenge:
+                  value:
+                    success: false
+                    error:
+                      code: LOGIN_CHALLENGE_REQUIRED
+                      message: There have been several failed attempts to log in to this account. Complete the security check and try again.
+                      details: {}
         "422":
           description: Validation failed
           content:
@@ -86,7 +124,195 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
-          description: Too many login attempts from this IP (10 per minute)
+          description: >
+            Too many login attempts from this IP (10 per minute), or this
+            email is in its post-failure delay (LOGIN_TOO_SOON, with a
+            Retry-After header and details.retry_after in seconds, at most
+            30)
+          headers:
+            Retry-After:
+              description: Seconds to wait (LOGIN_TOO_SOON)
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/request-password-reset:
+    post:
+      tags: [Auth]
+      summary: Email a password reset link
+      description: >
+        Always answers `202` with the same body. If the address has an
+        account it is emailed a single-use reset link
+        (FRONTEND_URL/reset-password#token=..., valid
+        PASSWORD_RESET_TOKEN_MINUTES, default 60); otherwise a fixed "no
+        account with this address" note - one email either way. While a
+        link is valid, asking again re-sends the SAME link. Per-address
+        email caps as for sign-up (counted separately). Rate-limited to 5
+        per hour per IP. When Turnstile is configured (always in
+        production) the body must carry `turnstile_token` solved for the
+        `password-reset` action. This is also how the real owner of an
+        address reclaims an account someone else created with it.
+      operationId: postAuthRequestPasswordReset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestPasswordResetRequest"
+      responses:
+        "202":
+          description: Accepted (same response whatever the address)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        nullable: true
+        "400":
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Turnstile check failed (BOT_CHECK_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many requests from this IP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/reset-password/lookup:
+    post:
+      tags: [Auth]
+      summary: The address of the account a password reset link is for
+      description: >
+        Returns the address of the account a still-usable reset link
+        would set a new password for.
+        Read-only. The page shows the address in full with "Not your
+        address? Don't continue." before any form, so a link to someone
+        else's address forwarded as an invitation is recognisable. Looked
+        up on the server by the token, never carried in the link (whoever
+        forwards a link could edit it). Rate-limited to 30 per minute and
+        200 per hour per IP.
+      operationId: postAuthResetPasswordLookup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: The link would still work; its full address
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [email]
+                        properties:
+                          email:
+                            type: string
+                            format: email
+        "400":
+          description: >
+            Malformed body (BAD_REQUEST), or the link is unknown, used or
+            expired (INVALID_RESET_LINK, the same body in every case)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many lookups from this IP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Set a new password from a reset link
+      description: >
+        Takes the token from the emailed reset link and a new password.
+        Sets it, deletes the link (single use), marks the address
+        verified, and ends every existing session of the account (each
+        session's password fingerprint no longer matches, which is
+        checked on every authenticated request). The owner is emailed a
+        notice. Does not start a session. Rate-limited to 10 per minute
+        and 50 per hour per IP.
+      operationId: postAuthResetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: Password reset; log in with the new password
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [email]
+                        properties:
+                          email:
+                            type: string
+                            format: email
+        "400":
+          description: Malformed body (BAD_REQUEST), or the link is unknown, used or expired (INVALID_RESET_LINK)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many attempts from this IP
           content:
             application/json:
               schema:
@@ -116,6 +342,41 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "403":
           description: Missing or invalid CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/csrf-token:
+    get:
+      tags: [Auth]
+      summary: Get the current session's CSRF token
+      description: >
+        Returns the same CSRF token POST /auth/login issued for this
+        session, so a browser tab that has no copy of it (opened after
+        login, or after a browser restart) can still call POST
+        /auth/logout. Only the configured frontend origin may read the
+        response (CORS).
+      operationId: getAuthCsrfToken
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The session's CSRF token
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          csrf_token:
+                            type: string
+        "401":
+          description: Not authenticated (no session, or the account is no longer active)
           content:
             application/json:
               schema:
@@ -209,7 +470,14 @@ paths:
       summary: Change your own password
       description: >
         Requires the current password. Rate-limited to 10 per hour per IP.
-        The current session stays signed in.
+        The current session stays signed in. Each session may submit at
+        most CHANGE_PASSWORD_MAX_WRONG_PER_SESSION (default 5) wrong
+        current passwords: the last one allowed ends the session for good
+        (`401 SESSION_ENDED`, and the account's email is told), and any
+        further request on that session cookie - even one that re-saved
+        the session concurrently - gets `401 UNAUTHENTICATED`. The count
+        is per session, never per account, so the owner can always log in
+        fresh and change the password.
       operationId: postAuthChangePassword
       security:
         - sessionCookie: []
@@ -239,7 +507,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "401":
-          description: Not authenticated
+          description: >
+            Not authenticated (UNAUTHENTICATED), or this request used up
+            the session's wrong-password allowance and the session has
+            been ended (SESSION_ENDED)
           content:
             application/json:
               schema:
@@ -266,11 +537,30 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Create a new account
+      summary: Start a sign-up (email-first; verification required)
       description: >
-        Creates a User only - does not create an organization or start a
-        session. Organization creation (POST /organizations) is a
-        separate, authenticated step requiring login first.
+        Takes only the email address - the name and password are chosen on
+        the confirmation page (POST /auth/verify-email), by whoever opens
+        the emailed link. Sending `name` or `password` is a 422 (they are
+        accepted only by the test suite's direct sign-up, with
+        EMAIL_VERIFICATION_REQUIRED off). Always answers `202` with the
+        same body, whether or not the email already has an account, so it
+        never reveals which addresses are registered. If the address has
+        no account it is emailed a single-use confirmation link (valid
+        EMAIL_VERIFICATION_TOKEN_HOURS, default 24); if it has one, a
+        fixed "you already have an account" notice. There is one pending
+        sign-up per address: while its link is valid, asking again (here
+        or via resend, by anyone) re-sends the SAME link, so nobody can
+        use up or invalidate the link in the owner's inbox. Emails carry
+        fixed wording only. At most
+        VERIFICATION_EMAILS_PER_ADDRESS_PER_IP_PER_HOUR (default 3)
+        sign-up and resend emails go to one address per hour from one
+        client network, and VERIFICATION_EMAILS_PER_ADDRESS_PER_HOUR
+        (default 10) from everyone together; over a cap, nothing is sent
+        and the response is unchanged. Does not create an organization or
+        start a session. When Turnstile is configured (always in
+        production) the body must carry `turnstile_token` solved for the
+        `signup` action.
       operationId: postAuthRegister
       requestBody:
         required: true
@@ -279,8 +569,8 @@ paths:
             schema:
               $ref: "#/components/schemas/RegisterRequest"
       responses:
-        "201":
-          description: Account created
+        "202":
+          description: Sign-up accepted - check your email (same response for new and existing addresses)
           content:
             application/json:
               schema:
@@ -289,27 +579,25 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/UserPublic"
+                        nullable: true
+              examples:
+                accepted:
+                  value:
+                    success: true
+                    message: Check your email to finish creating your account.
+                    data: null
         "400":
           description: Malformed request body
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        "409":
-          description: Email already registered
+        "403":
+          description: Turnstile check failed (BOT_CHECK_FAILED)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-              examples:
-                duplicate:
-                  value:
-                    success: false
-                    error:
-                      code: EMAIL_ALREADY_REGISTERED
-                      message: An account with this email already exists.
-                      details: { email: already registered }
         "422":
           description: Validation failed
           content:
@@ -318,6 +606,186 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
           description: Too many registration attempts from this IP (5 per hour)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/verify-email:
+    post:
+      tags: [Auth]
+      summary: Confirm a sign-up's email address and create the account
+      description: >
+        Takes the token from the emailed link (the frontend's /verify-email
+        page reads it from the URL fragment) plus the name and password
+        the person confirming chooses now, and creates the verified
+        account. Only someone with access to the inbox can do this, so a
+        link a stranger asked for is one the address's owner can use.
+        Tokens are single-use and expire; confirming deletes the pending
+        sign-up. Does not start a session. Rate-limited to 10 per minute
+        and 50 per hour per IP.
+      operationId: postAuthVerifyEmail
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailRequest"
+      responses:
+        "200":
+          description: Email confirmed; the account now exists and can log in
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [email]
+                        properties:
+                          email:
+                            type: string
+                            format: email
+        "400":
+          description: >
+            Malformed body (BAD_REQUEST), or the link is unknown, used or
+            expired, or the address already has an account
+            (INVALID_VERIFICATION_LINK)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many attempts from this IP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/verify-email/lookup:
+    post:
+      tags: [Auth]
+      summary: The address a sign-up confirmation link is for
+      description: >
+        Returns the address a still-usable confirmation link would create
+        an account for.
+        Read-only. The page shows the address in full with "Not your
+        address? Don't continue." before any form, so a link to someone
+        else's address forwarded as an invitation is recognisable. Looked
+        up on the server by the token, never carried in the link (whoever
+        forwards a link could edit it). Rate-limited to 30 per minute and
+        200 per hour per IP.
+      operationId: postAuthVerifyEmailLookup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: The link would still work; its full address
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [email]
+                        properties:
+                          email:
+                            type: string
+                            format: email
+        "400":
+          description: >
+            Malformed body (BAD_REQUEST), or the link is unknown, used or
+            expired (INVALID_VERIFICATION_LINK, the same body in every case)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many lookups from this IP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Email the confirmation link again
+      description: >
+        The same as signing up again: always answers `202` with the same
+        body; re-sends the address's still-valid link (never a new one
+        while it is valid), starts a sign-up if there is none, or sends
+        the "you already have an account" notice. Counts against the same
+        per-address email caps as sign-up. Rate-limited to 3 per hour per
+        IP. When Turnstile is configured (always in production) the body
+        must carry `turnstile_token` solved for the `resend-verification`
+        action.
+      operationId: postAuthResendVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResendVerificationRequest"
+      responses:
+        "202":
+          description: Accepted (same response whatever the address)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        nullable: true
+        "400":
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Turnstile check failed (BOT_CHECK_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many requests from this IP (3 per hour)
           content:
             application/json:
               schema:
@@ -334,6 +802,9 @@ paths:
         currency/timezone default to USD/UTC if not given. No
         GET/PATCH /organizations/{id} for a single organization yet -
         Section 11.1 lists them but no backlog task has assigned them.
+        A user may create at most MAX_ORGANIZATIONS_PER_USER (default 5)
+        organizations; organizations joined through an invitation don't
+        count. The next one is refused with 403 ORGANIZATION_LIMIT_REACHED.
       operationId: postOrganizations
       security:
         - sessionCookie: []
@@ -369,11 +840,22 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "403":
-          description: Missing or invalid CSRF token
+          description: >
+            Missing or invalid CSRF token, or ORGANIZATION_LIMIT_REACHED - the
+            caller has already created the maximum number of organizations
+            (details.limit).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                organizationLimitReached:
+                  value:
+                    success: false
+                    error:
+                      code: ORGANIZATION_LIMIT_REACHED
+                      message: You can create at most 5 organizations.
+                      details: { limit: 5 }
         "422":
           description: Validation failed (including unknown/forbidden extra fields, e.g. role or user_id)
           content:
@@ -427,7 +909,10 @@ paths:
         Settings > Organization. Only fields sent change. The Owner may
         change every field; a Manager only logo/email/phone/address/
         date_format (403 naming the owner-only fields). Other roles 403,
-        non-members 404. Unknown fields are 422.
+        non-members 404. Unknown fields are 422. `logo` only accepts
+        `null` (removes the stored logo and any legacy logo URL); a URL
+        string is a 422 - logo links are retired, upload the image with
+        POST /organizations/{organization_id}/logo.
       operationId: patchOrganization
       security:
         - sessionCookie: []
@@ -441,7 +926,12 @@ paths:
               additionalProperties: false
               properties:
                 name: { type: string, minLength: 1, maxLength: 255 }
-                logo: { type: string, maxLength: 2048, nullable: true }
+                logo:
+                  type: string
+                  nullable: true
+                  description: >
+                    Deprecated. Only null is accepted (removes the logo).
+                    Any string is refused with 422 VALIDATION_ERROR.
                 email: { type: string, format: email, nullable: true }
                 phone: { type: string, maxLength: 50, nullable: true }
                 address: { type: string, nullable: true }
@@ -480,6 +970,193 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /organizations/{organization_id}/logo:
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Organizations]
+      summary: Get the organization's logo image
+      description: >
+        The stored logo, for any active member of the organization. Served
+        as image/png or image/jpeg (decided by the server at upload, never
+        by the client) with `X-Content-Type-Options: nosniff`. 404 when no
+        logo has been uploaded, or for a non-member.
+      operationId: getOrganizationLogo
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The logo image
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No logo, or not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    post:
+      tags: [Organizations]
+      summary: Upload or replace the organization's logo
+      description: >
+        Settings > Organization > Logo. Owner or Manager
+        (ORGANIZATION_SETTINGS_MANAGE). PNG or JPEG only, decided from the
+        file's own bytes; at most 1 MiB (ORG_LOGO_MAX_BYTES), 4096 px per
+        side and 4,000,000 px in total. JPEGs must be baseline/extended
+        sequential (SOF0/SOF1) with at most 4 scans and only whitelisted
+        markers (SOF0/SOF1, DHT, DQT, DRI, SOS, APPn, COM, EOI) - checked
+        from the markers before decoding. The image is decoded in a
+        time-limited child process (ORG_LOGO_PROCESS_TIMEOUT_SECONDS,
+        default 10), scaled down to fit 800 px, re-encoded with all
+        metadata removed, and stored. Processing time counts against the
+        same per-user/per-organization heavy-work budget as PDF renders;
+        invoice PDFs embed the stored image and never fetch a URL.
+        Replaces any existing logo and clears legacy_logo_url. Rate
+        limited per user (ORG_LOGO_UPLOAD_RATE_LIMIT, default 10 per hour).
+      operationId: postOrganizationLogo
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Logo stored; the updated organization
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/OrganizationPublic"
+        "400":
+          description: Body is not multipart/form-data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Role without ORGANIZATION_SETTINGS_MANAGE, or missing CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "411":
+          description: No Content-Length header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: File (or request body) too large - code LOGO_TOO_LARGE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: >
+            No file (VALIDATION_ERROR), not a PNG/JPEG
+            (LOGO_UNSUPPORTED_TYPE), a progressive, arithmetic-coded or
+            multi-frame JPEG or one with more than 4 scans
+            (LOGO_UNSUPPORTED_JPEG), too many pixels
+            (LOGO_DIMENSIONS_TOO_LARGE), processing took longer than
+            ORG_LOGO_PROCESS_TIMEOUT_SECONDS (LOGO_PROCESSING_TIMEOUT), or
+            a damaged image or a JPEG with a marker outside the whitelist
+            (LOGO_INVALID)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Upload rate limit reached, or the shared heavy-work budget is spent (LOGO_PROCESSING_BUDGET_EXCEEDED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: >
+            Another upload by this user is being processed, or the shared
+            heavy-work slot is busy (LOGO_PROCESSING_BUSY); retry shortly
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      tags: [Organizations]
+      summary: Remove the organization's logo
+      description: >
+        Owner or Manager. Removes the stored logo and any legacy logo URL.
+        Idempotent - succeeds when there was no logo.
+      operationId: deleteOrganizationLogo
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        "200":
+          description: Logo removed; the updated organization
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/OrganizationPublic"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Role without ORGANIZATION_SETTINGS_MANAGE, or missing CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Not a member of this organization
           content:
             application/json:
               schema:
@@ -557,8 +1234,9 @@ paths:
       description: >
         Role and/or status (inactive removes access, active restores it).
         Never your own membership; a Manager only for, and only to,
-        Employee/Accountant/Customer Support. At least one active Owner
-        must remain (409 LAST_OWNER).
+        Employee/Customer Support (granting, changing or removing the
+        Accountant role is Owner-only, spec Section 35 #9). At least one
+        active Owner must remain (409 LAST_OWNER).
       operationId: patchOrganizationMember
       security:
         - sessionCookie: []
@@ -636,9 +1314,21 @@ paths:
       description: >
         Requires MEMBERSHIP_MANAGE (see the Authorization section of
         docs/API.md): Owner may invite any role; Manager only
-        Employee/Accountant/CustomerSupport. Sends a real email via SMTP
+        Employee/CustomerSupport (Accountant is Owner-only, spec
+        Section 35 #9). Sends a real email via SMTP
         (backend/app/email/client.py) - the raw token is never included
-        in this response, only in that email.
+        in this response, only in that email. The email's Subject never
+        contains the organization name; the body shows a shortened,
+        defanged form of it (no URLs or domain-like text, at most 60
+        characters), quoted and labelled as chosen by the organization.
+        Rate-limited (429 TOO_MANY_REQUESTS), counting only invitations
+        actually created: per inviting account 20/hour and 50/day
+        (INVITATION_RATE_LIMIT_PER_INVITER), per organization 30/hour and
+        100/day (INVITATION_RATE_LIMIT_PER_ORGANIZATION), and per
+        organization and recipient address 3/day
+        (INVITATION_RATE_LIMIT_PER_RECIPIENT). Every limit belongs to the
+        inviting side, so nobody outside an organization can use up its
+        quota or block a recipient from its invitations.
       operationId: postOrganizationInvitations
       security:
         - sessionCookie: []
@@ -702,6 +1392,12 @@ paths:
                       details: {}
         "422":
           description: Validation failed (unknown role, extra fields)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: An invitation rate limit was reached (per inviter, per organization, or per organization and recipient)
           content:
             application/json:
               schema:
@@ -860,7 +1556,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "409":
-          description: Invitation no longer usable, or caller is already a member
+          description: >
+            Invitation no longer usable (INVITATION_EXPIRED,
+            INVITATION_CANCELLED, INVITATION_ALREADY_ACCEPTED, or
+            INVITATION_NO_LONGER_VALID - an Owner-only role such as
+            Accountant whose sender is no longer an active Owner), or
+            caller is already a member (ALREADY_A_MEMBER)
           content:
             application/json:
               schema:
@@ -875,6 +1576,113 @@ paths:
                       details: {}
         "422":
           description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /invitations/mine:
+    get:
+      tags: [Invitations]
+      summary: List the invitations waiting for the signed-in person
+      description: >
+        Pending, unexpired invitations sent to the caller's own email
+        address, for organizations they are not already an active member
+        of - shown on the home screen so an invited person can join
+        without the emailed link. Matching on the account's email is
+        safe because every account's address is verified (email
+        verification is required, and production refuses to start
+        without it). Returns only the organization's id and name, the
+        role and the dates - not the inviter or the token.
+      operationId: getMyInvitations
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The caller's pending invitations, newest first
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, organization, role, expires_at, created_at]
+                          properties:
+                            id: { type: string, format: uuid }
+                            organization:
+                              type: object
+                              required: [id, name]
+                              properties:
+                                id: { type: string, format: uuid }
+                                name: { type: string }
+                            role: { type: string }
+                            expires_at: { type: string, format: date-time }
+                            created_at: { type: string, format: date-time }
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /invitations/{invitation_id}/accept:
+    parameters:
+      - name: invitation_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Invitations]
+      summary: Accept one of the caller's own invitations by id
+      description: >
+        Accepts an invitation listed by GET /invitations/mine. An
+        invitation sent to any other address is a 404, the same as one
+        that doesn't exist. Otherwise the same checks and errors as
+        POST /invitations/accept.
+      operationId: postMyInvitationAccept
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        "200":
+          description: Invitation accepted - a new active Membership was created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MembershipPublic"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Missing or invalid CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such invitation for the caller's address (INVITATION_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: >
+            INVITATION_EXPIRED, INVITATION_CANCELLED,
+            INVITATION_ALREADY_ACCEPTED, INVITATION_NO_LONGER_VALID, or
+            ALREADY_A_MEMBER - see POST /invitations/accept
           content:
             application/json:
               schema:
@@ -1237,8 +2045,9 @@ paths:
       description: >
         Requires EMPLOYEE_MANAGE (full for Owner, limited for Manager -
         restricted to Employee/Accountant/CustomerSupport targets by an
-        object-level check, none for everyone else). Upserts the
-        EmployeeProfile row.
+        object-level check, none for everyone else). A Manager may not
+        change an Accountant's `status` (403; re-sending the unchanged
+        value is allowed). Upserts the EmployeeProfile row.
       operationId: patchOrganizationEmployee
       security:
         - sessionCookie: []
@@ -3055,8 +3864,11 @@ paths:
             Validation failed - a malformed field, an unknown/archived/
             cross-organization customer_id (INVALID_CUSTOMER), a
             negative or out-of-range discount_value (INVALID_DISCOUNT),
-            or a discount that would drive the total negative
-            (NEGATIVE_TOTAL).
+            a discount that would drive the total negative
+            (NEGATIVE_TOTAL), or a line or invoice total too large to
+            store (AMOUNT_TOO_LARGE). Quantities, prices, tax rates and
+            discounts with more than 2 decimal places are a validation
+            error.
           content:
             application/json:
               schema:
@@ -3313,8 +4125,9 @@ paths:
         "422":
           description: >
             Validation failed, INVOICE_LOCKED (not a draft),
-            INVALID_CUSTOMER, INVALID_DISCOUNT, or NEGATIVE_TOTAL - see
-            the POST endpoint's own 422 description for the last three.
+            INVALID_CUSTOMER, INVALID_DISCOUNT, NEGATIVE_TOTAL, or
+            AMOUNT_TOO_LARGE - see the POST endpoint's own 422
+            description for the last four.
           content:
             application/json:
               schema:
@@ -3399,7 +4212,25 @@ paths:
         customer info, line items, taxes/discounts, totals, and
         payment status (status label + amount paid + balance due).
         Every value comes from already-server-computed columns or a
-        fresh balance query (FD-043), never from request input.
+        fresh balance query (FD-043), never from request input. The logo
+        is the uploaded image, embedded inline; rendering never fetches
+        any URL. Bounded: more than INVOICE_PDF_MAX_LINE_ITEMS (default
+        250) line items or INVOICE_PDF_MAX_HTML_BYTES (default 512 KiB)
+        of document text is a 422 INVOICE_PDF_TOO_LARGE; long text fields
+        are shortened with an ellipsis in the PDF (stored data unchanged);
+        the render runs in a child process killed after
+        INVOICE_PDF_RENDER_TIMEOUT_SECONDS (default 20) - 422
+        INVOICE_PDF_RENDER_TIMEOUT. Admission: per-user rate limit
+        (INVOICE_PDF_RATE_LIMIT, default 10 per minute and 100 per hour);
+        one render at a time per user (429 PDF_RENDER_IN_PROGRESS) and per
+        organization (503 PDF_RENDER_BUSY); at most
+        HEAVY_WORK_MAX_CONCURRENT (default 1) PDF renders or logo decodes
+        at once across all workers (503 PDF_RENDER_BUSY); and a
+        heavy-work budget, shared with logo processing, of
+        INVOICE_PDF_RENDER_BUDGET_SECONDS (60) per
+        INVOICE_PDF_RENDER_BUDGET_WINDOW_SECONDS (600) per user and per
+        organization (429 PDF_RENDER_BUDGET_EXCEEDED). Busy requests are
+        refused at once, never queued.
       operationId: getOrganizationInvoicePdf
       security:
         - sessionCookie: []
@@ -3425,6 +4256,24 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Invoice does not exist, or belongs to a different organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Invoice too large (INVOICE_PDF_TOO_LARGE) or the render hit the time limit (INVOICE_PDF_RENDER_TIMEOUT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Rate limit reached, your previous PDF is still rendering (PDF_RENDER_IN_PROGRESS), or render-time budget spent (PDF_RENDER_BUDGET_EXCEEDED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Another render for this organization, or the shared heavy-work slot, is busy (PDF_RENDER_BUSY); retry shortly
           content:
             application/json:
               schema:
@@ -3724,6 +4573,10 @@ paths:
         entries, and CustomerSupport sees only
         customer/customer_request entity-type entries (both limited,
         but with two different meanings for the same scope value).
+        Money amounts in metadata (invoice_created.total,
+        payment_recorded.amount) are removed for a caller without
+        FINANCIAL_REPORTS_VIEW (Manager) and amounts_hidden is true on
+        those entries; the entries themselves stay (spec Section 35 #9).
       operationId: getOrganizationActivity
       parameters:
         - name: page
@@ -3962,6 +4815,10 @@ paths:
         Requires ANALYTICS_VIEW, full scope only (Owner/Manager) - 403
         for every other role/scope. period resolves FR-034's named
         date-filter taxonomy into period_start/period_end.
+        monthly_invoiced and monthly_collected are null unless the
+        caller's role also holds FINANCIAL_REPORTS_VIEW (Owner) - a
+        Manager gets every other field but no money totals (spec
+        Section 35 #9: finance analytics is Owner/Accountant only).
       operationId: getOrganizationAnalyticsOverview
       parameters:
         - name: period
@@ -4196,8 +5053,10 @@ paths:
       tags: [Analytics]
       summary: Financial analytics for a resolved period (FR-033)
       description: >
-        Requires ANALYTICS_VIEW, full scope, or limited scope when the
-        caller's role is specifically Accountant - 403 for
+        Requires FINANCIAL_REPORTS_VIEW (Owner, Accountant) in addition
+        to ANALYTICS_VIEW (full scope, or limited scope when the
+        caller's role is specifically Accountant) - 403 for Manager
+        (ANALYTICS_VIEW full but no FINANCIAL_REPORTS_VIEW), for
         CustomerSupport's own limited grant and for Employee's own.
       operationId: getOrganizationAnalyticsFinance
       parameters:
@@ -4232,7 +5091,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "403":
-          description: Authenticated member without full or Accountant-limited ANALYTICS_VIEW scope
+          description: Authenticated member without FINANCIAL_REPORTS_VIEW (e.g. Manager) or without full or Accountant-limited ANALYTICS_VIEW scope
           content:
             application/json:
               schema:
@@ -4263,7 +5122,9 @@ paths:
         Same ANALYTICS_VIEW permission, scope restriction, period
         taxonomy, and validation as GET .../analytics/overview - only
         the response body differs (a file, not a JSON envelope). CSV
-        cells are sanitized against formula injection.
+        cells are sanitized against formula injection. For a caller
+        without FINANCIAL_REPORTS_VIEW (Manager) the Monthly invoiced
+        and Monthly collected columns are left out of the file.
       operationId: exportOrganizationAnalyticsOverview
       parameters:
         - name: period
@@ -4454,9 +5315,10 @@ paths:
       tags: [Analytics]
       summary: Financial report as a CSV or PDF file (FD-054, FR-035)
       description: >
-        Same ANALYTICS_VIEW permission, full-or-Accountant-limited
-        scope restriction, and validation as GET
-        .../analytics/finance - only the response body differs. The
+        Same FINANCIAL_REPORTS_VIEW + ANALYTICS_VIEW permissions (403
+        for Manager), full-or-Accountant-limited scope restriction,
+        and validation as GET .../analytics/finance - only the
+        response body differs. The
         file has four sections (summary, revenue by day, invoice
         distribution, recent payments).
       operationId: exportOrganizationAnalyticsFinance
@@ -4490,7 +5352,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "403":
-          description: Authenticated member without full or Accountant-limited ANALYTICS_VIEW scope
+          description: Authenticated member without FINANCIAL_REPORTS_VIEW (e.g. Manager) or without full or Accountant-limited ANALYTICS_VIEW scope
           content:
             application/json:
               schema:
@@ -4525,7 +5387,29 @@ paths:
         otherwise see. Calls the real AI provider (FD-057) and
         persists the result (FD-058); a failed AI call never persists
         anything (502), and a period that already has a report for
-        this organization is 409, never a silent duplicate/overwrite.
+        this organization is 409, never a silent duplicate/overwrite -
+        checked before the AI call, so it costs no AI budget.
+        Runs as a background AI job (app/ai_jobs): the request is
+        validated, checked against the AI budgets and queued, and the
+        response is 202 with the job (Location header points at it).
+        Poll GET /organizations/{organization_id}/ai-jobs/{job_id} for
+        the finished report (result.report); failures that used to be immediate HTTP errors
+        (502 provider failure, timeout, a budget running out mid-job) are
+        recorded on the job's error instead. AI limits (app/ai/limits.py,
+        docs/API.md "AI limits"): a queued or running job holds an
+        in-flight slot for the caller (AI_MAX_IN_FLIGHT_PER_USER, default
+        1) and one for the organization (AI_MAX_IN_FLIGHT_PER_ORGANIZATION,
+        default 3); the whole job runs under AI_JOB_DEADLINE_SECONDS
+        (default 60); every call it sends to Anthropic costs one request
+        and its tokens from the member's share (AI_MEMBER_BUDGET_SHARE_PERCENT,
+        default 20%), the organization's budget, its creator's budget and
+        the deployment ceiling.
+        The job makes two provider calls (finance-only, then the
+        finance-free main narrative), and each counts against the budgets.
+        The finished report in the job result, like the list and detail
+        responses, has its finance parts withheld for a caller without
+        FINANCIAL_REPORTS_VIEW (see AIReportPublic); the stored report
+        keeps them for Owners.
       operationId: generateOrganizationAIReport
       security:
         - sessionCookie: []
@@ -4548,8 +5432,12 @@ paths:
                   type: string
                   format: date
       responses:
-        "201":
-          description: AI report generated and persisted
+        "202":
+          description: Queued as an AI job; poll the job-status endpoint for the result
+          headers:
+            Location:
+              description: URL of the job-status endpoint for this job
+              schema: { type: string }
           content:
             application/json:
               schema:
@@ -4558,7 +5446,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/AIReportPublic"
+                        $ref: "#/components/schemas/AIJob"
         "401":
           description: Not authenticated
           content:
@@ -4590,13 +5478,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
-          description: Too many AI requests from this account (default 10 per hour, 30 per day)
+          description: >
+            TOO_MANY_REQUESTS - too many AI requests from this account (default 10 per hour, 30 per day);
+            AI_REQUEST_IN_PROGRESS - the caller already has an AI job queued or
+            running, or the organization has the maximum number (details.scope is
+            user or organization); AI_BUDGET_EXHAUSTED - a monthly AI budget the
+            job would draw on is used up (details.scope is member, organization,
+            creator or deployment; details.resets_at is the start of next month,
+            UTC). Nothing is queued.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        "502":
-          description: The AI provider call failed or returned an invalid response - nothing was persisted
+              examples:
+                budgetExhausted:
+                  value:
+                    success: false
+                    error:
+                      code: AI_BUDGET_EXHAUSTED
+                      message: This organization has used all of its AI allowance for this month.
+                      details: { scope: organization, resets_at: "2027-01-01T00:00:00+00:00" }
+        "503":
+          description: AI_LIMITS_UNAVAILABLE - the AI usage limits could not be checked or the job could not be queued (Redis or the job queue unreachable); nothing was queued
           content:
             application/json:
               schema:
@@ -4737,8 +5640,26 @@ paths:
         own scope/role check internally, exactly like the equivalent
         analytics endpoint would - a role a tool denies gets a plain
         "I can't access that" woven into the assistant's own answer,
-        not a blanket 403 for the whole feature. Read-only - no tool
+        not a blanket 403 for the whole feature. Finance figures follow
+        FINANCIAL_REPORTS_VIEW: a Manager's financial-analytics tool
+        call is denied and its overview tool returns null money
+        totals. Read-only - no tool
         exposed to the model creates, edits, or deletes anything.
+        Runs as a background AI job (app/ai_jobs): the request is
+        validated, checked against the AI budgets and queued, and the
+        response is 202 with the job (Location header points at it).
+        Poll GET /organizations/{organization_id}/ai-jobs/{job_id} for
+        the answer (result.answer); failures that used to be immediate HTTP errors
+        (502 provider failure, timeout, a budget running out mid-job) are
+        recorded on the job's error instead. AI limits (app/ai/limits.py,
+        docs/API.md "AI limits"): a queued or running job holds an
+        in-flight slot for the caller (AI_MAX_IN_FLIGHT_PER_USER, default
+        1) and one for the organization (AI_MAX_IN_FLIGHT_PER_ORGANIZATION,
+        default 3); the whole job runs under AI_JOB_DEADLINE_SECONDS
+        (default 60); every call it sends to Anthropic costs one request
+        and its tokens from the member's share (AI_MEMBER_BUDGET_SHARE_PERCENT,
+        default 20%), the organization's budget, its creator's budget and
+        the deployment ceiling.
       operationId: askOrganizationAIAssistant
       security:
         - sessionCookie: []
@@ -4756,8 +5677,12 @@ paths:
                   minLength: 1
                   maxLength: 2000
       responses:
-        "200":
-          description: The assistant's answer
+        "202":
+          description: Queued as an AI job; poll the job-status endpoint for the result
+          headers:
+            Location:
+              description: URL of the job-status endpoint for this job
+              schema: { type: string }
           content:
             application/json:
               schema:
@@ -4766,11 +5691,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        type: object
-                        required: [answer]
-                        properties:
-                          answer:
-                            type: string
+                        $ref: "#/components/schemas/AIJob"
         "401":
           description: Not authenticated
           content:
@@ -4790,13 +5711,93 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "429":
-          description: Too many AI requests from this account (default 20 per hour, 100 per day)
+          description: >
+            TOO_MANY_REQUESTS - too many AI requests from this account (default 20 per hour, 100 per day);
+            AI_REQUEST_IN_PROGRESS - the caller already has an AI job queued or
+            running, or the organization has the maximum number (details.scope is
+            user or organization); AI_BUDGET_EXHAUSTED - a monthly AI budget the
+            job would draw on is used up (details.scope is member, organization,
+            creator or deployment; details.resets_at is the start of next month,
+            UTC). Nothing is queued.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        "502":
-          description: The AI provider call failed or returned an invalid response
+              examples:
+                budgetExhausted:
+                  value:
+                    success: false
+                    error:
+                      code: AI_BUDGET_EXHAUSTED
+                      message: This organization has used all of its AI allowance for this month.
+                      details: { scope: organization, resets_at: "2027-01-01T00:00:00+00:00" }
+        "503":
+          description: AI_LIMITS_UNAVAILABLE - the AI usage limits could not be checked or the job could not be queued (Redis or the job queue unreachable); nothing was queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /organizations/{organization_id}/ai-jobs/{job_id}:
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [AIAssistant, AIReports]
+      summary: Status and result of an AI job
+      description: >
+        Returns an AI job started by POST .../ai-assistant/ask or
+        POST .../ai-reports/generate. Only the member who started the
+        job can read it, and only through its own organization: for
+        anyone else - another member of the same organization, a member
+        of another organization, a non-member - and for an unknown or
+        expired id the answer is the same 404. A finished job can be
+        read for AI_JOB_RESULT_TTL_SECONDS (default 600) and then
+        disappears. A job that has not finished within the longest it
+        could run is shown as failed with AI_JOB_TIMED_OUT. Polling is
+        rate limited per account (AI_JOB_STATUS_RATE_LIMIT, default 120
+        per minute).
+      operationId: getOrganizationAIJob
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AIJob"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such job for this caller in this organization (or it expired)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: TOO_MANY_REQUESTS - polling too often
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: AI_LIMITS_UNAVAILABLE - the job store (Redis) is unreachable
           content:
             application/json:
               schema:
@@ -4872,7 +5873,13 @@ components:
           maxLength: 255
         logo:
           type: string
-          maxLength: 2048
+          nullable: true
+          deprecated: true
+          description: >
+            Retired. Any non-null value is refused with 422
+            VALIDATION_ERROR; upload the logo with
+            POST /organizations/{organization_id}/logo after creating the
+            organization.
         email:
           type: string
           format: email
@@ -4908,6 +5915,17 @@ components:
         logo:
           type: string
           nullable: true
+          description: >
+            API path of the uploaded logo image
+            (`/api/v1/organizations/{id}/logo?v=<content hash>`), or null
+            when none has been uploaded. Never an external URL.
+        legacy_logo_url:
+          type: string
+          nullable: true
+          description: >
+            The logo link set before logos were uploaded, kept read-only so
+            owners can see what to re-upload. Never rendered or fetched;
+            cleared by uploading or removing a logo.
         email:
           type: string
           nullable: true
@@ -5699,19 +6717,90 @@ components:
           format: email
         password:
           type: string
+        turnstile_token:
+          type: string
+          maxLength: 2048
+          description: >
+            Cloudflare Turnstile token, required when Turnstile is
+            configured (always in production). From the base widget for
+            the `login` action, or - once the email is in challenge mode -
+            from the separate challenge widget for `login-challenge`.
 
     RegisterRequest:
       type: object
-      required: [name, email, password]
+      required: [email]
       properties:
+        email:
+          type: string
+          format: email
         name:
           type: string
           minLength: 1
           maxLength: 255
+          description: Test suite only (EMAIL_VERIFICATION_REQUIRED off); otherwise sending it is a 422.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Test suite only (EMAIL_VERIFICATION_REQUIRED off); otherwise sending it is a 422.
+        turnstile_token:
+          type: string
+          maxLength: 2048
+          description: Cloudflare Turnstile token for the `signup` action, required when Turnstile is configured.
+
+    VerifyEmailRequest:
+      type: object
+      required: [token, name, password]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: The token from the emailed confirmation link.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: The new account's password. Never logged or echoed back.
+
+    ResendVerificationRequest:
+      type: object
+      required: [email]
+      properties:
         email:
           type: string
           format: email
-        password:
+        turnstile_token:
+          type: string
+          maxLength: 2048
+          description: Cloudflare Turnstile token for the `resend-verification` action, required when Turnstile is configured.
+
+    RequestPasswordResetRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+        turnstile_token:
+          type: string
+          maxLength: 2048
+          description: Cloudflare Turnstile token for the `password-reset` action, required when Turnstile is configured.
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, new_password]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: The token from the emailed reset link.
+        new_password:
           type: string
           minLength: 8
           maxLength: 128
@@ -5806,7 +6895,7 @@ components:
       properties:
         amount:
           type: string
-          description: Decimal string or number; must be > 0.
+          description: Decimal string or number; must be > 0, at most 2 decimal places.
         payment_date:
           type: string
           format: date
@@ -5860,7 +6949,7 @@ components:
 
     ActivityLogPublic:
       type: object
-      required: [id, organization_id, actor_membership_id, action, entity_type, entity_id, metadata, created_at]
+      required: [id, organization_id, actor_membership_id, action, entity_type, entity_id, metadata, created_at, amounts_hidden]
       properties:
         id:
           type: string
@@ -5882,9 +6971,13 @@ components:
         metadata:
           type: object
           nullable: true
+          description: Money keys (total, amount, ...) are omitted for a caller without FINANCIAL_REPORTS_VIEW.
         created_at:
           type: string
           format: date-time
+        amounts_hidden:
+          type: boolean
+          description: True when money amounts were removed from metadata for this caller.
 
     NotificationPublic:
       type: object
@@ -5986,7 +7079,9 @@ components:
         FR-030. employee_count/active_tasks/overdue_tasks/open_requests
         are current-state snapshots, not period-scoped;
         completed_tasks/monthly_invoiced/monthly_collected are scoped
-        to period_start/period_end.
+        to period_start/period_end. monthly_invoiced/monthly_collected
+        are always present but null for a caller without
+        FINANCIAL_REPORTS_VIEW (Manager).
       required:
         [
           period_start,
@@ -6023,8 +7118,12 @@ components:
           minimum: 0
         monthly_invoiced:
           type: string
+          nullable: true
+          description: Null when the caller lacks FINANCIAL_REPORTS_VIEW.
         monthly_collected:
           type: string
+          nullable: true
+          description: Null when the caller lacks FINANCIAL_REPORTS_VIEW.
 
     EmployeePerformancePublic:
       type: object
@@ -6144,6 +7243,48 @@ components:
             type: integer
             minimum: 0
 
+    AIJob:
+      type: object
+      required: [id, kind, status, created_at, started_at, finished_at, result, error]
+      properties:
+        id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [assistant_answer, ai_report]
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        result:
+          nullable: true
+          description: >
+            Set when status is succeeded - {"answer": "..."} for
+            assistant_answer, {"report": AIReportPublic} for ai_report.
+          type: object
+          properties:
+            answer: { type: string }
+            report:
+              $ref: "#/components/schemas/AIReportPublic"
+        error:
+          nullable: true
+          description: >
+            Set when status is failed. status_code is the HTTP status the
+            same failure would have had as a direct response; codes include
+            AI_ASSISTANT_FAILED / AI_GENERATION_FAILED (502, details.reason
+            upstream_provider_error), AI_BUDGET_EXHAUSTED (429),
+            AI_JOB_EXPIRED (waited longer than AI_JOB_MAX_QUEUE_SECONDS),
+            AI_JOB_TIMED_OUT, REPORT_ALREADY_EXISTS (409), FORBIDDEN (403,
+            the role changed after queueing), NOT_FOUND (404, no longer a
+            member), AI_LIMITS_UNAVAILABLE (503) and INTERNAL_SERVER_ERROR.
+          type: object
+          required: [status_code, code, message, details]
+          properties:
+            status_code: { type: integer }
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
     AIReportPublic:
       type: object
       description: >
@@ -6153,6 +7294,17 @@ components:
         renderer never has to re-parse one blob to tell facts from
         opinions. metrics_snapshot is the exact FD-056 snapshot the AI
         provider was given, stored verbatim for later auditability.
+        Finance (spec Section 35 #9, Owner/Accountant only) - the
+        finance section is generated by a separate AI call that sees
+        only the finance metrics; every other section is written from a
+        finance-free snapshot. For a caller without
+        FINANCIAL_REPORTS_VIEW (Manager) finance_redacted is true,
+        metrics_snapshot.finance and overview.monthly_invoiced/
+        monthly_collected are null, summary.financial_overview is null
+        and summary.financial_recommendations/financial_missing_data are
+        empty. Reports stored before that split are finance-entangled,
+        so for such a caller narrative_withheld is true and every
+        summary section is null and recommendations empty.
       required:
         [
           id,
@@ -6167,6 +7319,8 @@ components:
           provider,
           generated_at,
           created_at,
+          finance_redacted,
+          narrative_withheld,
         ]
       properties:
         id:
@@ -6191,16 +7345,30 @@ components:
           properties:
             business_overview:
               type: string
+              nullable: true
             employee_productivity:
               type: string
+              nullable: true
             financial_overview:
               type: string
+              nullable: true
             operational_problems:
               type: string
+              nullable: true
             missing_data:
               type: array
               items:
                 type: string
+            financial_recommendations:
+              type: array
+              items:
+                type: string
+              description: AI-suggested finance actions, from the finance-only call. Absent on older reports; empty for a caller without FINANCIAL_REPORTS_VIEW.
+            financial_missing_data:
+              type: array
+              items:
+                type: string
+              description: Finance metrics the finance-only call found missing. Absent on older reports; empty for a caller without FINANCIAL_REPORTS_VIEW.
         recommendations:
           type: array
           items:
@@ -6215,6 +7383,12 @@ components:
         created_at:
           type: string
           format: date-time
+        finance_redacted:
+          type: boolean
+          description: True when finance parts were withheld because the caller lacks FINANCIAL_REPORTS_VIEW.
+        narrative_withheld:
+          type: boolean
+          description: True for an older, not finance-separated report whose narrative is withheld from this caller.
 
     LineItemInput:
       type: object
@@ -6230,14 +7404,14 @@ components:
           maxLength: 500
         quantity:
           type: string
-          description: Decimal string or number; must be strictly positive.
+          description: Decimal string or number; must be strictly positive, at most 2 decimal places and 8 digits before the point.
         unit_price:
           type: string
-          description: Decimal string or number; must be >= 0.
+          description: Decimal string or number; must be >= 0, at most 2 decimal places and 10 digits before the point.
         tax_rate:
           type: string
           nullable: true
-          description: Percentage (e.g. "8.25" means 8.25%); 0-100 if given.
+          description: Percentage (e.g. "8.25" means 8.25%); 0-100 if given, at most 2 decimal places.
 
     CreateInvoiceRequest:
       type: object

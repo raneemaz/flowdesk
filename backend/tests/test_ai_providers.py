@@ -7,8 +7,10 @@ import pytest
 from app.ai.providers import (
     AICompletionRequest,
     AICompletionResponse,
+    AIDeadlineExceededError,
     AIProvider,
     AIProviderAuthenticationError,
+    AIProviderConnectionError,
     AIProviderRateLimitError,
     AIProviderRequestError,
     AIProviderResponseError,
@@ -100,11 +102,14 @@ def test_complete_passes_the_prompt_and_max_tokens_through_to_the_request_fn():
 
 
 class _FakeHTTPResponse:
-    def __init__(self, body: dict):
-        self._body = json.dumps(body).encode("utf-8")
+    """Streams its body like http.client.HTTPResponse: `read(amt)`
+    returns at most `amt` bytes and b"" at the end."""
 
-    def read(self):
-        return self._body
+    def __init__(self, body: dict):
+        self._stream = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+    def read(self, amt=None):
+        return self._stream.read() if amt is None else self._stream.read(amt)
 
     def __enter__(self):
         return self
@@ -173,13 +178,69 @@ def test_send_anthropic_request_maps_a_connection_failure(monkeypatch):
 
 def test_send_anthropic_request_maps_non_json_content(monkeypatch):
     class _BadResponse(_FakeHTTPResponse):
-        def read(self):
-            return b"not json"
+        def __init__(self, body):
+            self._stream = io.BytesIO(b"not json")
 
     monkeypatch.setattr("app.ai.providers.urllib.request.urlopen", lambda *a, **k: _BadResponse({}))
 
     with pytest.raises(AIProviderResponseError):
         _send_anthropic_request("key", {"model": "m"}, 5)
+
+
+def test_send_anthropic_request_maps_connection_refused_to_a_connection_error(monkeypatch):
+    """Nothing was sent, so app.ai.limits.MeteredProvider can refund it."""
+
+    def raise_refused(*args, **kwargs):
+        raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+    monkeypatch.setattr("app.ai.providers.urllib.request.urlopen", raise_refused)
+
+    with pytest.raises(AIProviderConnectionError):
+        _send_anthropic_request("key", {"model": "m"}, 5)
+
+
+def test_send_anthropic_request_stops_reading_at_its_overall_deadline(monkeypatch):
+    """F11: the whole attempt, not each socket read, is bounded - a reply
+    trickling in must not hold the worker past timeout_seconds."""
+    clock = [0.0]
+
+    class _SlowResponse(_FakeHTTPResponse):
+        def read(self, amt=None):
+            clock[0] += 3.0  # every read takes 3 "seconds"
+            return b"x"
+
+    monkeypatch.setattr("app.ai.providers._clock", lambda: clock[0])
+    monkeypatch.setattr("app.ai.providers.urllib.request.urlopen", lambda *a, **k: _SlowResponse({}))
+
+    with pytest.raises(AIProviderTimeoutError):
+        _send_anthropic_request("key", {"model": "m"}, 10)
+    assert clock[0] <= 13.0
+
+
+def test_send_anthropic_request_refuses_an_oversized_reply(monkeypatch):
+    class _HugeResponse(_FakeHTTPResponse):
+        def read(self, amt=None):
+            return b"x" * (amt or 65536)
+
+    monkeypatch.setattr("app.ai.providers.urllib.request.urlopen", lambda *a, **k: _HugeResponse({}))
+
+    with pytest.raises(AIProviderResponseError):
+        _send_anthropic_request("key", {"model": "m"}, 5)
+
+
+def test_a_deadline_error_is_never_retried():
+    calls = []
+
+    class _Provider(AIProvider):
+        def complete(self, request, *, timeout_seconds):
+            calls.append(1)
+            raise AIDeadlineExceededError("out of time")
+
+    with pytest.raises(AIDeadlineExceededError):
+        complete_with_retries(
+            _Provider(), AICompletionRequest(system_prompt="s", user_prompt="u"), max_retries=2, sleep_fn=lambda _: None
+        )
+    assert len(calls) == 1
 
 
 # --- complete_with_retries ---------------------------------------------------

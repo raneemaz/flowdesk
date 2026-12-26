@@ -5,11 +5,24 @@ import { z } from "zod";
 // truth for every real constraint (e.g. a percentage discount capped
 // at 100, the sum of payments never exceeding the balance). These
 // only catch the obviously-malformed case early, as a UX nicety.
+
+// The server keeps money and quantities to 2 decimal places (and rejects
+// more); say so in the form instead of after a failed save.
+const TWO_DECIMALS = /^\s*\d+(\.\d{1,2})?\s*$/;
+const twoDecimals = (label: string) =>
+  z.string().min(1, `${label} is required.`).regex(TWO_DECIMALS, `${label} must be a number with at most 2 decimal places.`);
+const optionalTwoDecimals = (label: string) =>
+  z
+    .string()
+    .regex(TWO_DECIMALS, `${label} must be a number with at most 2 decimal places.`)
+    .optional()
+    .or(z.literal(""));
+
 export const lineItemSchema = z.object({
   description: z.string().min(1, "Description is required."),
-  quantity: z.string().min(1, "Quantity is required."),
-  unit_price: z.string().min(1, "Unit price is required."),
-  tax_rate: z.string().optional().or(z.literal("")),
+  quantity: twoDecimals("Quantity"),
+  unit_price: twoDecimals("Unit price"),
+  tax_rate: optionalTwoDecimals("Tax rate"),
 });
 
 export type LineItemFormValues = z.infer<typeof lineItemSchema>;
@@ -26,14 +39,14 @@ export const invoiceFormSchema = z.object({
   notes: z.string().optional().or(z.literal("")),
   payment_terms: z.string().optional().or(z.literal("")),
   discount_type: z.enum(["flat", "percentage"]),
-  discount_value: z.string().optional().or(z.literal("")),
+  discount_value: optionalTwoDecimals("Discount"),
   line_items: z.array(lineItemSchema),
 });
 
 export type InvoiceFormValues = z.infer<typeof invoiceFormSchema>;
 
 export const createPaymentSchema = z.object({
-  amount: z.string().min(1, "Amount is required."),
+  amount: twoDecimals("Amount"),
   payment_date: z.string().min(1, "Payment date is required."),
   method: z.string().min(1, "Method is required.").max(50),
   reference: z.string().max(255).optional().or(z.literal("")),

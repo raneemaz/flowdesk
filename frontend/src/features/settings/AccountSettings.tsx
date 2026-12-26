@@ -79,7 +79,7 @@ function ProfileForm() {
 }
 
 function PasswordForm() {
-  const { user, csrfToken } = useAuth();
+  const { user, csrfToken, logout } = useAuth();
   const [changed, setChanged] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const {
@@ -102,6 +102,13 @@ function PasswordForm() {
       reset();
       setChanged(true);
     } catch (error) {
+      if (error instanceof ApiError && error.code === "SESSION_ENDED") {
+        // Too many wrong current passwords: the backend ended this
+        // session for good. Clear local state so the app goes back to
+        // the login page.
+        await logout();
+        return;
+      }
       if (error instanceof ApiError && error.details.current_password) {
         setError("current_password", { message: "That's not your current password." });
       } else if (error instanceof ApiError && error.details.new_password) {

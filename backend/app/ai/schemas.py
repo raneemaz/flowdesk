@@ -19,12 +19,26 @@ can tell facts from opinions without re-deriving which is which
 expected to be traceable to a value in `metrics_snapshot`;
 `recommendations` is the one **AI-generated** section (FR-040 item 5,
 "suggested actions"). `missing_data` is FR-042's "identify missing
-data" - a plain list of named gaps, never silently dropped."""
+data" - a plain list of named gaps, never silently dropped.
+
+**Finance is generated separately** (spec Section 35 #9: finance
+figures are Owner/Accountant only, while Managers keep AI Reports).
+`app.ai.service.generate_report_for_organization` makes two provider
+calls: the main one sees a finance-free snapshot and writes every
+section except `financial_overview`; a second one sees only the
+finance part of the snapshot and returns a `FinancialSectionOutput`
+(`financial_overview` plus finance-only `recommendations` and
+`missing_data`), which is merged into `WeeklyReportOutput`'s
+`financial_overview`/`financial_recommendations`/
+`financial_missing_data`. The non-finance text is therefore written
+by a model call that never saw a money figure, so withholding the
+finance fields from a Manager (`app.ai_reports.service.
+public_ai_report_dict`) leaves nothing financial behind."""
 
 from datetime import date, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class WeeklyReportInput(BaseModel):
@@ -59,3 +73,19 @@ class WeeklyReportOutput(BaseModel):
     missing_data: list[str]
     model: str
     generated_at: datetime
+    # Filled from the separate finance-only call (see module docstring);
+    # empty when a caller builds an output without one.
+    financial_recommendations: list[str] = Field(default_factory=list)
+    financial_missing_data: list[str] = Field(default_factory=list)
+
+
+class FinancialSectionOutput(BaseModel):
+    """The finance-only provider call's response. Its keys deliberately
+    reuse the main response's own names (`financial_overview`,
+    `recommendations`, `missing_data`)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    financial_overview: str
+    recommendations: list[str]
+    missing_data: list[str]

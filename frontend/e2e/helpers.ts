@@ -11,13 +11,24 @@ export async function registerLoginAndCreateOrg(page: Page): Promise<{ email: st
   const orgName = `E2E Org ${unique}`;
   const password = "correct horse battery";
 
+  // Email-first sign-up through the UI: the address only, then the
+  // "check your email" step.
   await page.goto("/register");
-  await page.getByLabel("Name").fill("E2E Owner");
   await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm password").fill(password);
-  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
 
+  // The confirmation link only exists in the email (logged by the e2e
+  // backend, never sent), so create the account through the API instead.
+  // The e2e backend runs with FLASK_ENV=testing, where
+  // EMAIL_VERIFICATION_REQUIRED is off and a sign-up carrying a name and
+  // password creates the account directly (refused in production).
+  const created = await page.request.post("/api/v1/auth/register", {
+    data: { email, name: "E2E Owner", password },
+  });
+  expect(created.status()).toBe(202);
+
+  await page.getByRole("link", { name: "Log in" }).click();
   await expect(page.getByRole("heading", { name: "Log in to FlowDesk" })).toBeVisible();
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);

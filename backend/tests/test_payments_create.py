@@ -164,6 +164,20 @@ def test_overpayment_is_rejected(client, app):
     assert response.get_json()["error"]["code"] == "OVERPAYMENT"
 
 
+
+def test_a_payment_amount_with_more_than_two_decimals_is_rejected(client, app):
+    """It would be stored rounded while the balance check used the
+    unrounded amount."""
+    csrf_token = _register_and_login(client, "owner-pay-precision@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_and_issue_invoice(client, csrf_token, org["id"], customer_id)
+
+    response = _record_payment(client, csrf_token, org["id"], invoice["id"], amount="10.005")
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["code"] == "VALIDATION_ERROR"
+
 def test_a_second_payment_exceeding_the_remaining_balance_is_rejected(client, app):
     csrf_token = _register_and_login(client, "owner5@example.com")
     org = _create_org(client, csrf_token)

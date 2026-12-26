@@ -24,99 +24,80 @@ function renderRegisterPage() {
   );
 }
 
+async function openForm() {
+  vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
+  renderRegisterPage();
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument(),
+  );
+}
+
 describe("RegisterPage", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("rejects a password shorter than 8 characters without calling the API", async () => {
-    vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
+  it("asks only for the email - no name or password fields", async () => {
+    await openForm();
+
+    expect(screen.getByLabelText("Email")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  });
+
+  it("rejects an invalid email without calling the API", async () => {
     const registerSpy = vi.spyOn(authApi, "register");
     const user = userEvent.setup();
+    await openForm();
 
-    renderRegisterPage();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument(),
-    );
+    await user.type(screen.getByLabelText("Email"), "not-an-email");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await user.type(screen.getByLabelText("Name"), "Ada Lovelace");
-    await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "short");
-    await user.type(screen.getByLabelText("Confirm password"), "short");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
-
-    expect(await screen.findByText("Password must be at least 8 characters.")).toBeInTheDocument();
+    expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument();
     expect(registerSpy).not.toHaveBeenCalled();
   });
 
-  it("rejects mismatched password confirmation without calling the API", async () => {
-    vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
-    const registerSpy = vi.spyOn(authApi, "register");
+  it("sends only the email and shows the check-your-email step, without starting a session", async () => {
+    const registerSpy = vi.spyOn(authApi, "register").mockResolvedValue(null);
+    const loginSpy = vi.spyOn(authApi, "login");
     const user = userEvent.setup();
+    await openForm();
 
-    renderRegisterPage();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument(),
-    );
-
-    await user.type(screen.getByLabelText("Name"), "Ada Lovelace");
     await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct horse battery");
-    await user.type(screen.getByLabelText("Confirm password"), "does not match");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    expect(await screen.findByText("Passwords do not match.")).toBeInTheDocument();
-    expect(registerSpy).not.toHaveBeenCalled();
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute("href", "/login");
+    expect(registerSpy).toHaveBeenCalledWith({ email: "ada@example.com", turnstile_token: undefined });
+    expect(loginSpy).not.toHaveBeenCalled();
   });
 
-  it("navigates to /login on successful registration without starting a session", async () => {
-    vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
-    const registerSpy = vi.spyOn(authApi, "register").mockResolvedValue({
-      id: "u1",
-      name: "Ada Lovelace",
-      email: "ada@example.com",
-      status: "active",
-      created_at: "now",
-    });
+  it("can send the email again from the check-your-email step", async () => {
+    vi.spyOn(authApi, "register").mockResolvedValue(null);
+    const resendSpy = vi.spyOn(authApi, "resendVerification").mockResolvedValue(null);
     const user = userEvent.setup();
+    await openForm();
 
-    renderRegisterPage();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument(),
-    );
-
-    await user.type(screen.getByLabelText("Name"), "Ada Lovelace");
     await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct horse battery");
-    await user.type(screen.getByLabelText("Confirm password"), "correct horse battery");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Send the link again" }));
 
-    await waitFor(() => expect(screen.getByText("Login page")).toBeInTheDocument());
-    expect(registerSpy).toHaveBeenCalledWith({
-      name: "Ada Lovelace",
-      email: "ada@example.com",
-      password: "correct horse battery",
-    });
+    expect(resendSpy).toHaveBeenCalledWith({ email: "ada@example.com", turnstile_token: undefined });
+    expect(await screen.findByRole("status")).toHaveTextContent("same link");
   });
 
-  it("surfaces a duplicate-email error from the backend", async () => {
-    vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
+  it("surfaces an error from the backend and stays on the form", async () => {
     vi.spyOn(authApi, "register").mockRejectedValue(
-      new ApiError(409, "EMAIL_ALREADY_REGISTERED", "An account with this email already exists.", {}),
+      new ApiError(422, "VALIDATION_ERROR", "Validation failed", { email: "value is not a valid email address" }),
     );
     const user = userEvent.setup();
+    await openForm();
 
-    renderRegisterPage();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument(),
-    );
-
-    await user.type(screen.getByLabelText("Name"), "Ada Lovelace");
     await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct horse battery");
-    await user.type(screen.getByLabelText("Confirm password"), "correct horse battery");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("An account with this email already exists.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Validation failed");
+    expect(screen.queryByRole("heading", { name: "Check your email" })).not.toBeInTheDocument();
   });
 });

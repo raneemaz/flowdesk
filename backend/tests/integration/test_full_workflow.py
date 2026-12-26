@@ -418,8 +418,12 @@ def test_the_full_customer_to_request_to_task_to_invoice_to_payment_workflow(cli
             headers={"X-CSRF-Token": owner_csrf},
         )
 
-    assert report_response.status_code == 201
-    report = report_response.get_json()["data"]
+    # Queued as an AI job (run inline in tests); the report is the job's result.
+    assert report_response.status_code == 202
+    job_id = report_response.get_json()["data"]["id"]
+    job = client.get(f"/api/v1/organizations/{org_id}/ai-jobs/{job_id}").get_json()["data"]
+    assert job["status"] == "succeeded"
+    report = job["result"]["report"]
     assert report["metrics_snapshot"]["overview"]["completed_tasks"] == 1
     assert report["metrics_snapshot"]["finance"]["total_collected"] == "600.00"
     assert report["recommendations"] == ["Review the incident post-mortem for recurring root causes."]

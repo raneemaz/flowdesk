@@ -1,10 +1,13 @@
+import csv
+import io
 import uuid
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
-from app.analytics.export import _csv_from_sections, _sanitize_csv_cell, build_overview_export
+from app.analytics.export import _csv_from_sections, _sanitize_csv_cell, build_finance_export, build_overview_export
 from app.extensions import db
 from app.models import (
     Customer,
@@ -110,6 +113,112 @@ def test_csv_from_sections_starts_with_a_utf8_bom():
     assert csv_text.startswith("﻿")
 
 
+# A spreadsheet whose list separator is `;` honours the `,`-quoting only for
+# a row's first cell: past it, it starts a new cell at every `;` and a new
+# record at every LF/CR inside a value. Each such position must be defused.
+_FORMULA_STARTERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+@pytest.mark.parametrize(
+    ("dangerous", "expected"),
+    [
+        ("x;=WEBSERVICE(A1)", "x;'=WEBSERVICE(A1)"),
+        ("x,+A1", "x,'+A1"),
+        ("x\n-A1", "x\n'-A1"),
+        ("x\r@A1", "x\r'@A1"),
+        ("x\r\n=A1", "x\r\n'=A1"),
+        ('x;"=A1', "x;\"'=A1"),
+        ('x\n""=A1', 'x\n""\'=A1'),
+        ("x;\t=A1", "x;'\t=A1"),
+        ("x\n\r=A1", "x\n'\r'=A1"),
+        ("=A1;=A2", "'=A1;'=A2"),
+        ("x;", "x;'"),
+        ("x\n", "x\n'"),
+        ("x\r\n", "x\r\n'"),
+    ],
+)
+def test_sanitize_csv_cell_escapes_formula_starters_after_an_inner_separator_or_line_break(dangerous, expected):
+    assert _sanitize_csv_cell(dangerous) == expected
+
+
+@pytest.mark.parametrize("safe", ["Smith, Jane", "a;b", "Line one\nLine two", "Line one\r\nLine two", "2026-01-31"])
+def test_sanitize_csv_cell_leaves_inner_separators_without_a_formula_starter_alone(safe):
+    assert _sanitize_csv_cell(safe) == safe
+
+
+def test_csv_from_sections_quotes_every_data_cell_but_not_the_title_or_header():
+    csv_text = _csv_from_sections([("Title", ["Name", "Count"], [["Ada Lovelace", 42]])])
+    assert csv_text == '\ufeffTitle\r\nName,Count\r\n"Ada Lovelace","42"\r\n'
+
+
+@pytest.mark.parametrize("delimiter", [",", ";"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "x;=WEBSERVICE(A1)",
+        "x,=WEBSERVICE(A1)",
+        "x\n=WEBSERVICE(A1);",
+        "x\r=WEBSERVICE(A1);",
+        "x\r\n=WEBSERVICE(A1);",
+        'x;"=WEBSERVICE(A1)',
+        'x\n"+A1',
+        "x\r\n@A1",
+        "x\r-A1,",
+        "x\n\t=A1",
+    ],
+)
+def test_no_csv_cell_starts_with_a_formula_starter_whichever_separator_reads_it(delimiter, payload):
+    csv_text = _csv_from_sections(
+        [
+            (
+                "Recent payments",
+                ["Payment date", "Amount", "Method", "Reference"],
+                [["2026-01-31", "10.00", payload, payload], ["2026-02-01", "5.00", payload, payload]],
+            )
+        ]
+    )
+
+    rows = list(csv.reader(io.StringIO(csv_text, newline=""), delimiter=delimiter))
+
+    for row in rows:
+        for cell in row:
+            assert not cell.startswith(_FORMULA_STARTERS), (row, cell)
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+def test_finance_csv_payment_reference_line_break_cannot_start_a_formula_record(line_break):
+    analytics = {
+        "period_start": date(2026, 1, 1),
+        "period_end": date(2026, 1, 31),
+        "total_invoiced": Decimal("10.00"),
+        "total_collected": Decimal("10.00"),
+        "outstanding_balance": Decimal("0.00"),
+        "overdue_invoice_count": 0,
+        "monthly_revenue_collected": Decimal("10.00"),
+        "revenue_by_day": [],
+        "invoice_distribution": {"paid": 1},
+        "recent_payments": [
+            SimpleNamespace(
+                payment_date=date(2026, 1, 31),
+                amount=Decimal("10.00"),
+                method="Cash",
+                reference=f"x{line_break}=WEBSERVICE(A1);",
+            )
+        ],
+    }
+
+    csv_text = build_finance_export(analytics, "Acme Inc", "csv")
+
+    # Read with `;`: the reader ends the record at the line break in the
+    # unquoted rest of the row, and the new record's first cell is defused.
+    semicolon_rows = list(csv.reader(io.StringIO(csv_text, newline=""), delimiter=";"))
+    assert ["'=WEBSERVICE(A1)", "'\""] in semicolon_rows
+    assert not any(cell.startswith(_FORMULA_STARTERS) for row in semicolon_rows for cell in row)
+    # Read with `,`: the quoted reference stays one cell, only the `'`s added.
+    comma_rows = list(csv.reader(io.StringIO(csv_text, newline=""), delimiter=","))
+    assert comma_rows[-1] == ["2026-01-31", "10.00", "Cash", f"x{line_break}'=WEBSERVICE(A1);'"]
+
+
 def test_build_overview_export_csv_contains_the_metric_values():
     metrics = {
         "period_start": date(2026, 1, 1),
@@ -146,6 +255,26 @@ def test_build_overview_export_pdf_is_a_real_pdf():
     pdf_bytes = build_overview_export(metrics, "Acme Inc", "pdf")
 
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_build_overview_export_without_finance_drops_the_money_columns():
+    metrics = {
+        "period_start": date(2026, 1, 1),
+        "period_end": date(2026, 1, 31),
+        "employee_count": 3,
+        "active_tasks": 5,
+        "completed_tasks": 2,
+        "overdue_tasks": 1,
+        "open_requests": 4,
+        "monthly_invoiced": None,
+        "monthly_collected": None,
+    }
+
+    csv_text = build_overview_export(metrics, "Acme Inc", "csv")
+
+    assert "Open requests" in csv_text
+    assert "Monthly invoiced" not in csv_text
+    assert "Monthly collected" not in csv_text
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +506,43 @@ def test_accountant_can_export_financial_report(client, app):
     )
 
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("fmt", ["csv", "pdf"])
+def test_manager_cannot_export_financial_report(client, app, fmt):
+    """F1 / spec Section 35 #9: finance exports need FINANCIAL_REPORTS_VIEW."""
+    csrf_token = _register_and_login(client, f"owner-fin-mgr-{fmt}@example.com")
+    org = _create_org(client, csrf_token)
+    _register_and_login(client, f"manager-fin-mgr-{fmt}@example.com", name="Manager")
+    _give_role(app, org["id"], f"manager-fin-mgr-{fmt}@example.com", MembershipRole.MANAGER)
+    manager_csrf = _login(client, f"manager-fin-mgr-{fmt}@example.com")
+
+    response = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/finance/export?period=current_month&format={fmt}",
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert response.status_code == 403
+
+
+def test_manager_overview_export_has_no_money_columns(client, app):
+    csrf_token = _register_and_login(client, "owner-ov-mgr-export@example.com")
+    org = _create_org(client, csrf_token)
+    _register_and_login(client, "manager-ov-mgr-export@example.com", name="Manager")
+    _give_role(app, org["id"], "manager-ov-mgr-export@example.com", MembershipRole.MANAGER)
+    manager_csrf = _login(client, "manager-ov-mgr-export@example.com")
+
+    response = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/overview/export"
+        "?period=custom&period_start=2000-01-01&period_end=2099-12-31&format=csv",
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert response.status_code == 200
+    csv_text = response.data.decode("utf-8-sig")
+    assert "Employee count" in csv_text
+    assert "Monthly invoiced" not in csv_text
+    assert "Monthly collected" not in csv_text
 
 
 def test_customer_support_cannot_export_financial_report(client, app):

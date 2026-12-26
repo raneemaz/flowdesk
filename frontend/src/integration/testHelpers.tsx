@@ -20,6 +20,7 @@ import * as customerRequestsApi from "@/api/customerRequests";
 import * as customersApi from "@/api/customers";
 import * as departmentsApi from "@/api/departments";
 import * as employeesApi from "@/api/employees";
+import * as invitationsApi from "@/api/invitations";
 import * as invoicesApi from "@/api/invoices";
 import * as notificationsApi from "@/api/notifications";
 import * as organizationsApi from "@/api/organizations";
@@ -69,6 +70,7 @@ export function mockEveryDashboardDependency() {
   vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({ employees: [], meta: EMPTY_PAGE_META });
   vi.spyOn(customersApi, "listCustomers").mockResolvedValue({ customers: [], meta: EMPTY_PAGE_META });
   vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+  vi.spyOn(invitationsApi, "listMyInvitations").mockResolvedValue([]);
   vi.spyOn(invoicesApi, "listInvoices").mockResolvedValue({ invoices: [], meta: EMPTY_PAGE_META });
   vi.spyOn(invoicesApi, "getFinancialSummary").mockResolvedValue({
     total_invoiced: "0.00",

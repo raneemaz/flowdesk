@@ -14,14 +14,21 @@ class LineItemInput(BaseModel):
     strictly positive and `unit_price`/`tax_rate` non-negative - closes
     the financial-integrity-reviewer's FD-041 forward-looking note about
     an unvalidated negative quantity misattributing recalculate_invoice's
-    negative-total error to the discount."""
+    negative-total error to the discount.
+
+    Digits and decimal places match the database columns
+    (`Numeric(10, 2)` quantity, `Numeric(12, 2)` price, `Numeric(5, 2)`
+    tax rate): a value with more decimals would be stored rounded while
+    the line total was computed from the unrounded one (0.001 x 1000
+    stored as quantity 0.00 with a 1.00 total), and a larger one would
+    overflow the column."""
 
     model_config = ConfigDict(extra="forbid")
 
     description: str = Field(min_length=1, max_length=500)
-    quantity: Decimal = Field(gt=0)
-    unit_price: Decimal = Field(ge=0)
-    tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    quantity: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    tax_rate: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
 
 
 class CreateInvoiceRequest(BaseModel):
@@ -39,7 +46,7 @@ class CreateInvoiceRequest(BaseModel):
     notes: str | None = None
     payment_terms: str | None = Field(default=None, max_length=255)
     discount_type: DiscountType = DiscountType.FLAT
-    discount_value: Decimal = Field(default=Decimal("0.00"), ge=0)
+    discount_value: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
     line_items: list[LineItemInput] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -87,7 +94,7 @@ class UpdateInvoiceRequest(BaseModel):
     notes: str | None = None
     payment_terms: str | None = Field(default=None, max_length=255)
     discount_type: DiscountType | None = None
-    discount_value: Decimal | None = Field(default=None, ge=0)
+    discount_value: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     line_items: list[LineItemInput] | None = None
 
     @model_validator(mode="after")

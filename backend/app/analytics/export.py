@@ -19,6 +19,21 @@ name is organization-controlled free text and gets the same
 sanitization as everything else rather than being special-cased as
 "probably safe."
 
+The same `'` is also inserted inside a value, right after every `;`,
+`,`, LF or CR (and any run of `"` after it) that is followed by one of
+those formula characters or ends the value. A spreadsheet whose list
+separator is `;` (most continental-European Excel locales) honours
+this file's `,`-quoting only for the first cell of each row: in the
+rest of the row it starts a new cell at every `;` and a new record at
+every LF/CR, so each of those positions is the start of a cell of its
+own and must be defused like the start of the value. (A separator that
+ends the value would otherwise open a cell that begins with the row's
+own CR.) Inner line breaks are kept rather than replaced, so a
+multi-line value reads the same as before apart from the inserted `'`.
+Data cells are also always quoted (`csv.QUOTE_ALL`), so a reader that
+honours quotes never splits a value, even with `;` ticked as a second
+separator; the fixed title and header rows keep the default quoting.
+
 **PDF rendering** reuses the exact same lazy-WeasyPrint-import pattern
 `app.invoices.pdf.generate_invoice_pdf` already established (FD-045) -
 so the rest of the application still starts, and every other test
@@ -30,10 +45,16 @@ ever embeds an organization-supplied URL (no logo, no free-text HTML)."""
 import csv
 import html as html_escape
 import io
+import re
 from datetime import date
 from decimal import Decimal
 
 _CSV_INJECTION_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+# A `;`, `,`, LF or CR inside a value, plus any `"` run after it, that
+# is followed by one of `_CSV_INJECTION_PREFIXES` or ends the value -
+# see the module docstring.
+_CSV_INJECTION_AFTER_SEPARATOR = re.compile(r'([;,\r\n]"*)(?=[=+\-@\t\r]|\Z)')
 
 # A leading UTF-8 BOM so Excel (which otherwise guesses the system
 # codepage) recognizes the file as UTF-8 rather than mangling any
@@ -43,6 +64,7 @@ _CSV_BOM = "﻿"
 
 def _sanitize_csv_cell(value) -> str:
     text = "" if value is None else str(value)
+    text = _CSV_INJECTION_AFTER_SEPARATOR.sub(r"\1'", text)
     if text.startswith(_CSV_INJECTION_PREFIXES):
         return "'" + text
     return text
@@ -56,13 +78,14 @@ def _csv_from_sections(sections: list[tuple[str, list[str], list[list]]]) -> str
     distribution/recent-payments)."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
+    data_writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
     for index, (title, headers, rows) in enumerate(sections):
         if index > 0:
             writer.writerow([])
         writer.writerow([title])
         writer.writerow(headers)
         for row in rows:
-            writer.writerow([_sanitize_csv_cell(cell) for cell in row])
+            data_writer.writerow([_sanitize_csv_cell(cell) for cell in row])
     return _CSV_BOM + buffer.getvalue()
 
 
@@ -121,10 +144,18 @@ def _report_pdf_html(
 
 
 def _render_pdf(html_content: str) -> bytes:
-    """Imported lazily, same reason as `app.invoices.pdf.generate_invoice_pdf`."""
+    """Imported lazily, same reason as `app.invoices.pdf.generate_invoice_pdf`.
+    Uses the invoice renderer's data:-only URL fetcher, so even if a URL
+    ever slipped into this document WeasyPrint would not fetch it.
+
+    Known gap (pre-existing finding F15, not fixed here): unlike invoice
+    PDFs this still renders in the request process, with no child-process
+    time limit and no heavy-work admission control (app/work_slots.py)."""
     from weasyprint import HTML
 
-    return HTML(string=html_content).write_pdf()
+    from app.invoices.pdf_render_child import build_data_only_url_fetcher
+
+    return HTML(string=html_content, url_fetcher=build_data_only_url_fetcher()).write_pdf()
 
 
 def _money(value: Decimal) -> str:
@@ -139,15 +170,16 @@ def _build(report_title: str, organization_name: str, period_start: date, period
 
 def build_overview_export(metrics: dict, organization_name: str, fmt: str):
     """FR-030/FR-035. `metrics` is `get_overview_metrics`'s own return
-    value - one row of the same fields the JSON endpoint returns."""
+    value - one row of the same fields the JSON endpoint returns. When
+    the money fields are `None` (caller without
+    `FINANCIAL_REPORTS_VIEW`, i.e. a Manager) the two money columns are
+    left out entirely rather than rendered blank or as zero."""
     headers = [
         "Employee count",
         "Active tasks",
         "Completed tasks",
         "Overdue tasks",
         "Open requests",
-        "Monthly invoiced",
-        "Monthly collected",
     ]
     row = [
         metrics["employee_count"],
@@ -155,9 +187,10 @@ def build_overview_export(metrics: dict, organization_name: str, fmt: str):
         metrics["completed_tasks"],
         metrics["overdue_tasks"],
         metrics["open_requests"],
-        _money(metrics["monthly_invoiced"]),
-        _money(metrics["monthly_collected"]),
     ]
+    if metrics["monthly_invoiced"] is not None and metrics["monthly_collected"] is not None:
+        headers += ["Monthly invoiced", "Monthly collected"]
+        row += [_money(metrics["monthly_invoiced"]), _money(metrics["monthly_collected"])]
     sections = [("Overview", headers, [row])]
     return _build("Overview Report", organization_name, metrics["period_start"], metrics["period_end"], sections, fmt)
 

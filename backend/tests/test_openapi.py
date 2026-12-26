@@ -56,6 +56,8 @@ def test_openapi_documents_the_real_invitations_endpoints():
     assert "get" in spec["paths"]["/organizations/{organization_id}/invitations"]
     assert "delete" in spec["paths"]["/organizations/{organization_id}/invitations/{invitation_id}"]
     assert "post" in spec["paths"]["/invitations/accept"]
+    assert "get" in spec["paths"]["/invitations/mine"]
+    assert "post" in spec["paths"]["/invitations/{invitation_id}/accept"]
 
 
 def test_openapi_documents_the_real_departments_endpoints():
@@ -204,8 +206,53 @@ def test_openapi_json_endpoint_serves_the_same_spec(client):
     assert "/health" in body["paths"]
 
 
+def test_openapi_json_endpoint_parses_the_spec_once_not_per_request(client, monkeypatch):
+    from app.docs import routes
+
+    routes._load_openapi_spec.cache_clear()
+    calls = []
+    real_safe_load = yaml.safe_load
+
+    def counting_safe_load(stream):
+        calls.append(1)
+        return real_safe_load(stream)
+
+    monkeypatch.setattr(routes.yaml, "safe_load", counting_safe_load)
+
+    for _ in range(3):
+        response = client.get("/api/v1/openapi.json")
+        assert response.status_code == 200
+        assert response.get_json()["info"]["title"] == "FlowDesk API"
+
+    assert len(calls) == 1
+
+
+def test_openapi_json_endpoint_picks_up_an_edited_spec_file(client, monkeypatch, tmp_path):
+    from app.docs import routes
+
+    spec_file = tmp_path / "openapi.yaml"
+    spec_file.write_text("openapi: 3.0.3\ninfo:\n  title: Before\n")
+    monkeypatch.setattr(routes, "OPENAPI_FILE", str(spec_file))
+
+    assert client.get("/api/v1/openapi.json").get_json()["info"]["title"] == "Before"
+
+    spec_file.write_text("openapi: 3.0.3\ninfo:\n  title: After\n")
+    stat = spec_file.stat()
+    os.utime(spec_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert client.get("/api/v1/openapi.json").get_json()["info"]["title"] == "After"
+
+
 def test_swagger_ui_page_is_served(client):
     response = client.get("/api/v1/docs/")
 
     assert response.status_code == 200
     assert b"swagger" in response.data.lower()
+
+
+def test_openapi_documents_the_ai_job_status_endpoint():
+    spec = _load_spec()
+
+    assert "get" in spec["paths"]["/organizations/{organization_id}/ai-jobs/{job_id}"]
+    assert "202" in spec["paths"]["/organizations/{organization_id}/ai-assistant/ask"]["post"]["responses"]
+    assert "202" in spec["paths"]["/organizations/{organization_id}/ai-reports/generate"]["post"]["responses"]

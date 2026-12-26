@@ -90,6 +90,30 @@ describe("AnalyticsPage", () => {
     expect(screen.getByText("Employee performance")).toBeInTheDocument();
   });
 
+  it("hides the Finance section and the overview's money cards from a Manager", async () => {
+    // Spec Section 35 #9: only Owner/Accountant see finance analytics.
+    // The backend sends null money totals to a Manager and 403s the
+    // finance endpoint; the page must neither request it nor render
+    // the null values.
+    vi.spyOn(analyticsApi, "getOverviewAnalytics").mockResolvedValue({
+      ...OVERVIEW,
+      monthly_invoiced: null,
+      monthly_collected: null,
+    });
+    vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
+    vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
+    const financeSpy = vi.spyOn(analyticsApi, "getFinancialAnalytics");
+
+    renderPage("manager");
+
+    expect(await screen.findByText("Employees")).toBeInTheDocument();
+    expect(screen.getByText("Departments")).toBeInTheDocument();
+    expect(screen.queryByText("Finance")).not.toBeInTheDocument();
+    expect(screen.queryByText("Invoiced")).not.toBeInTheDocument();
+    expect(screen.queryByText("Collected")).not.toBeInTheDocument();
+    expect(financeSpy).not.toHaveBeenCalled();
+  });
+
   it("only shows the Employee performance section to an Employee", async () => {
     vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([
       { membership_id: "m1", name: "Ada", assigned_tasks: 1, completed_tasks: 0, overdue_tasks: 0, completion_rate: 0, avg_completion_time_hours: null },

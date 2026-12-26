@@ -17,8 +17,10 @@ export interface OverviewAnalyticsPublic {
   completed_tasks: number;
   overdue_tasks: number;
   open_requests: number;
-  monthly_invoiced: string;
-  monthly_collected: string;
+  // null for a caller without FINANCIAL_REPORTS_VIEW (Manager) - the
+  // backend withholds money totals from them (spec Section 35 #9).
+  monthly_invoiced: string | null;
+  monthly_collected: string | null;
 }
 
 export interface EmployeePerformancePublic {

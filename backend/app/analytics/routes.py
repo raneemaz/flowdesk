@@ -15,7 +15,17 @@ same 404s - and only differs in handing that already-authorized
 result to `app.analytics.export` for CSV/PDF rendering instead of
 `jsonify`. No business logic is duplicated between a JSON route and
 its export counterpart; the export route is never anything but a
-thin reuse of its sibling's own call sequence plus a rendering step."""
+thin reuse of its sibling's own call sequence plus a rendering step.
+
+Finance access (spec Section 35 #9): only roles holding
+`Permission.FINANCIAL_REPORTS_VIEW` (Owner, Accountant) may read
+finance analytics. The two `/analytics/finance` routes check it up
+front with `_require_financial_reports` (403 otherwise) on top of
+`ANALYTICS_VIEW`, and `get_financial_analytics` re-checks it itself.
+The overview routes stay open to every FULL-scope caller but pass
+`include_finance=can_view_financial_reports(role)`, so for a Manager
+`monthly_invoiced`/`monthly_collected` are `null` in JSON and the two
+money columns are left out of the CSV/PDF export."""
 
 from flask import Blueprint, Response, g, jsonify, request
 from pydantic import ValidationError
@@ -46,6 +56,7 @@ from app.analytics.service import (
 from app.auth.decorators import login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
+from app.authz.service import can_view_financial_reports
 from app.departments.service import get_department_or_404
 from app.employees.service import get_target_membership_or_404
 from app.errors import APIError, validation_error_details
@@ -60,6 +71,18 @@ def _validate_query(schema_cls, args):
         raise APIError(
             "Validation failed", status_code=422, code="VALIDATION_ERROR", details=validation_error_details(exc)
         )
+
+
+def _require_financial_reports() -> None:
+    """403 unless the caller's own membership role holds
+    `FINANCIAL_REPORTS_VIEW`. Runs after `require_permission`, which
+    has already resolved `g.current_membership` server-side."""
+    if not can_view_financial_reports(g.current_membership.role):
+        raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
+
+
+def _money_or_none(value):
+    return str(value) if value is not None else None
 
 
 def _export_response(content, fmt: str, filename_stub: str) -> Response:
@@ -82,7 +105,12 @@ def get_analytics_overview(organization_id):
     )
 
     metrics = get_overview_metrics(
-        organization_id, organization_timezone, g.permission_scope, period_start=period_start, period_end=period_end
+        organization_id,
+        organization_timezone,
+        g.permission_scope,
+        period_start=period_start,
+        period_end=period_end,
+        include_finance=can_view_financial_reports(g.current_membership.role),
     )
 
     body = {
@@ -96,8 +124,9 @@ def get_analytics_overview(organization_id):
             "completed_tasks": metrics["completed_tasks"],
             "overdue_tasks": metrics["overdue_tasks"],
             "open_requests": metrics["open_requests"],
-            "monthly_invoiced": str(metrics["monthly_invoiced"]),
-            "monthly_collected": str(metrics["monthly_collected"]),
+            # null for a caller without FINANCIAL_REPORTS_VIEW (Manager).
+            "monthly_invoiced": _money_or_none(metrics["monthly_invoiced"]),
+            "monthly_collected": _money_or_none(metrics["monthly_collected"]),
         },
     }
     return jsonify(body), 200
@@ -191,6 +220,7 @@ def get_analytics_departments(organization_id):
 @login_required
 @require_permission(Permission.ANALYTICS_VIEW)
 def get_analytics_finance(organization_id):
+    _require_financial_reports()
     query = _validate_query(FinancialAnalyticsQuery, request.args.to_dict())
     organization_timezone = g.current_membership.organization.timezone
     period_start, period_end = resolve_period_filter(
@@ -238,7 +268,12 @@ def export_analytics_overview(organization_id):
     )
 
     metrics = get_overview_metrics(
-        organization_id, organization.timezone, g.permission_scope, period_start=period_start, period_end=period_end
+        organization_id,
+        organization.timezone,
+        g.permission_scope,
+        period_start=period_start,
+        period_end=period_end,
+        include_finance=can_view_financial_reports(g.current_membership.role),
     )
 
     content = build_overview_export(metrics, organization.name, query.format)
@@ -305,6 +340,7 @@ def export_analytics_departments(organization_id):
 @login_required
 @require_permission(Permission.ANALYTICS_VIEW)
 def export_analytics_finance(organization_id):
+    _require_financial_reports()
     query = _validate_query(FinancialExportQuery, request.args.to_dict())
     organization = g.current_membership.organization
     period_start, period_end = resolve_period_filter(

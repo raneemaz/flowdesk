@@ -46,7 +46,7 @@ def _register(client, **extra):
 def test_check_is_off_when_no_secret_is_configured(client, monkeypatch):
     calls = _verify_returns(monkeypatch, {"success": False})
 
-    assert _register(client).status_code == 201
+    assert _register(client).status_code == 202
     assert calls == []
 
 
@@ -64,7 +64,7 @@ def test_register_passes_with_a_verified_token(enabled, client, monkeypatch):
 
     response = _register(client, turnstile_token="tok-123")
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     assert calls[0]["secret"] == "server-secret"
     assert calls[0]["token"] == "tok-123"
 
@@ -138,7 +138,7 @@ def test_live_siteverify_with_cloudflare_test_keys(client, app):
     app.config["TURNSTILE_SECRET"] = "1x0000000000000000000000000000000AA"
     app.config["TURNSTILE_HOSTNAMES"] = "example.com"
 
-    assert _register(client, turnstile_token="XXXX.DUMMY.TOKEN.XXXX").status_code == 201
+    assert _register(client, turnstile_token="XXXX.DUMMY.TOKEN.XXXX").status_code == 202
 
     app.config["TURNSTILE_SECRET"] = "2x0000000000000000000000000000000AA"  # always-fail test secret
     second = client.post(

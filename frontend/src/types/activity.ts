@@ -12,4 +12,8 @@ export interface ActivityLogPublic {
   entity_id: string;
   metadata: Record<string, unknown>;
   created_at: string;
+  // true when the backend removed money amounts (invoice total,
+  // payment amount) because the viewer lacks financial-report access
+  // (spec Section 35 #9). The entry itself is still shown.
+  amounts_hidden: boolean;
 }

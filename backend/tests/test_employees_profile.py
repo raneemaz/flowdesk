@@ -275,6 +275,29 @@ def test_manager_can_patch_an_employees_profile(client, app):
     assert response.get_json()["data"]["job_title"] == "Support Rep"
 
 
+def test_manager_can_edit_an_accountants_profile_but_not_their_status(client, app):
+    """Suspending an Accountant is Owner-only (2026-12-25); job title and
+    other profile fields stay within a Manager's reach."""
+    owner_csrf = _register_and_login(client, "owner-acct-prof@example.com")
+    org = _create_org(client, owner_csrf)
+    _register_and_login(client, "manager-acct-prof@example.com", name="Manager")
+    _give_role(app, org["id"], "manager-acct-prof@example.com", MembershipRole.MANAGER)
+    _register_and_login(client, "accountant-acct-prof@example.com", name="Accountant")
+    target_id = _give_role(app, org["id"], "accountant-acct-prof@example.com", MembershipRole.ACCOUNTANT)
+
+    manager_csrf = _login(client, "manager-acct-prof@example.com")
+    assert _patch_employee(client, manager_csrf, org["id"], target_id, job_title="Bookkeeper").status_code == 200
+    # The profile form re-sends the unchanged status; that must still work.
+    assert (
+        _patch_employee(client, manager_csrf, org["id"], target_id, job_title="Senior Bookkeeper", status="active").status_code
+        == 200
+    )
+    assert _patch_employee(client, manager_csrf, org["id"], target_id, status="inactive").status_code == 403
+
+    owner_csrf = _login(client, "owner-acct-prof@example.com")
+    assert _patch_employee(client, owner_csrf, org["id"], target_id, status="inactive").status_code == 200
+
+
 def test_manager_cannot_patch_the_owners_profile(client, app):
     csrf_token = _register_and_login(client, "owner11@example.com")
     org = _create_org(client, csrf_token)

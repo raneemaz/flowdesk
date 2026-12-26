@@ -123,9 +123,10 @@ def test_ai_assistant_is_capped_per_account(fresh_app):
     alice_csrf = _register_and_login(alice, "alice-ai-cap@example.com", environ_overrides={"REMOTE_ADDR": "203.0.113.1"})
     org = alice.post("/api/v1/organizations", json={"name": "Alice Co"}, headers={"X-CSRF-Token": alice_csrf}).get_json()["data"]
 
-    # No API key in tests, so each call fails cleanly (502) - but still counts.
-    assert _ask(alice, org["id"], alice_csrf).status_code == 502
-    assert _ask(alice, org["id"], alice_csrf).status_code == 502
+    # Each accepted question is queued as an AI job (202; with no API key
+    # in tests the job itself then fails cleanly) - and still counts.
+    assert _ask(alice, org["id"], alice_csrf).status_code == 202
+    assert _ask(alice, org["id"], alice_csrf).status_code == 202
     throttled = _ask(alice, org["id"], alice_csrf)
     assert throttled.status_code == 429
     assert throttled.get_json()["error"]["code"] == "TOO_MANY_REQUESTS"
@@ -133,7 +134,7 @@ def test_ai_assistant_is_capped_per_account(fresh_app):
     # Another account (same office IP) has its own allowance.
     bob_csrf = _register_and_login(bob, "bob-ai-cap@example.com", environ_overrides={"REMOTE_ADDR": "203.0.113.2"})
     bob_org = bob.post("/api/v1/organizations", json={"name": "Bob Co"}, headers={"X-CSRF-Token": bob_csrf}).get_json()["data"]
-    assert _ask(bob, bob_org["id"], bob_csrf).status_code == 502
+    assert _ask(bob, bob_org["id"], bob_csrf).status_code == 202
 
 
 def test_ai_limit_is_not_spent_by_callers_who_fail_the_permission_check(fresh_app):
@@ -145,7 +146,7 @@ def test_ai_limit_is_not_spent_by_callers_who_fail_the_permission_check(fresh_ap
 
     for _ in range(3):
         assert _ask(outsider, org["id"], outsider_csrf).status_code == 404
-    assert _ask(owner, org["id"], owner_csrf).status_code == 502
+    assert _ask(owner, org["id"], owner_csrf).status_code == 202
 
 
 # ---- 3. Password change signs out other sessions -------------------------

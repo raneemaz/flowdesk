@@ -12,31 +12,52 @@ import type { AIReportPublic } from "@/types/aiReport";
 // just renders the same facts/recommendations split the page itself
 // shows, as a file the viewer can save or forward. No new backend
 // endpoint or dependency needed for it.
+const NARRATIVE_WITHHELD_TEXT =
+  "This report was written before financial figures were kept in a separate section, so its narrative is only available to roles with access to financial reports.";
+
+// Sections the backend withheld from this viewer arrive as null (see
+// types/aiReport.ts) and are left out rather than shown blank.
+function reportSections(report: AIReportPublic): { title: string; text: string }[] {
+  const sections: { title: string; text: string | null }[] = [
+    { title: "Business overview", text: report.summary.business_overview },
+    { title: "Employee productivity", text: report.summary.employee_productivity },
+    { title: "Financial overview", text: report.finance_redacted ? null : report.summary.financial_overview },
+    { title: "Operational problems", text: report.summary.operational_problems },
+  ];
+  return sections.filter((section): section is { title: string; text: string } => section.text !== null);
+}
+
+function missingData(report: AIReportPublic): string[] {
+  return [...report.summary.missing_data, ...(report.finance_redacted ? [] : (report.summary.financial_missing_data ?? []))];
+}
+
+function allRecommendations(report: AIReportPublic): string[] {
+  return [...report.recommendations, ...(report.finance_redacted ? [] : (report.summary.financial_recommendations ?? []))];
+}
+
 function buildReportText(report: AIReportPublic): string {
   const lines = [
     `FlowDesk AI Report: ${report.period_start} to ${report.period_end}`,
     `Generated ${report.generated_at} (${report.model})`,
     "",
-    "BUSINESS OVERVIEW",
-    report.summary.business_overview,
-    "",
-    "EMPLOYEE PRODUCTIVITY",
-    report.summary.employee_productivity,
-    "",
-    "FINANCIAL OVERVIEW",
-    report.summary.financial_overview,
-    "",
-    "OPERATIONAL PROBLEMS",
-    report.summary.operational_problems,
-    "",
   ];
-  if (report.summary.missing_data.length > 0) {
-    lines.push("MISSING DATA", ...report.summary.missing_data.map((item) => `- ${item}`), "");
+  if (report.narrative_withheld) {
+    lines.push(NARRATIVE_WITHHELD_TEXT, "");
   }
-  lines.push(
-    "RECOMMENDATIONS (AI-generated suggestions, not verified facts - review before acting on them)",
-    ...(report.recommendations.length > 0 ? report.recommendations.map((item) => `- ${item}`) : ["No recommendations for this period."]),
-  );
+  for (const section of reportSections(report)) {
+    lines.push(section.title.toUpperCase(), section.text, "");
+  }
+  const missing = missingData(report);
+  if (missing.length > 0) {
+    lines.push("MISSING DATA", ...missing.map((item) => `- ${item}`), "");
+  }
+  const recommendations = allRecommendations(report);
+  if (!report.narrative_withheld) {
+    lines.push(
+      "RECOMMENDATIONS (AI-generated suggestions, not verified facts - review before acting on them)",
+      ...(recommendations.length > 0 ? recommendations.map((item) => `- ${item}`) : ["No recommendations for this period."]),
+    );
+  }
   return lines.join("\n");
 }
 
@@ -116,23 +137,28 @@ export function AIReportDetailPage() {
           </div>
         </div>
 
-        <ReportSection title="Business overview" text={report.summary.business_overview} />
-        <ReportSection title="Employee productivity" text={report.summary.employee_productivity} />
-        <ReportSection title="Financial overview" text={report.summary.financial_overview} />
-        <ReportSection title="Operational problems" text={report.summary.operational_problems} />
+        {report.narrative_withheld && (
+          <p role="note" className="rounded-md border border-border bg-card p-4 text-sm text-foreground/70">
+            {NARRATIVE_WITHHELD_TEXT}
+          </p>
+        )}
 
-        {report.summary.missing_data.length > 0 && (
+        {reportSections(report).map((section) => (
+          <ReportSection key={section.title} title={section.title} text={section.text} />
+        ))}
+
+        {missingData(report).length > 0 && (
           <section className="flex flex-col gap-2 rounded-md border border-border bg-card p-4">
             <h2 className="text-sm font-medium text-foreground/70">Missing data</h2>
             <ul className="list-inside list-disc text-sm text-foreground/70">
-              {report.summary.missing_data.map((item, index) => (
+              {missingData(report).map((item, index) => (
                 <li key={index}>{item}</li>
               ))}
             </ul>
           </section>
         )}
 
-        <section className="flex flex-col gap-2 rounded-md border-2 border-dashed border-primary/50 bg-primary/5 p-4">
+        {!report.narrative_withheld && <section className="flex flex-col gap-2 rounded-md border-2 border-dashed border-primary/50 bg-primary/5 p-4">
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-semibold">Recommendations</h2>
             <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -142,16 +168,16 @@ export function AIReportDetailPage() {
           <p className="text-xs text-foreground/60">
             These are the AI's own suggested actions, not verified facts - review before acting on them.
           </p>
-          {report.recommendations.length === 0 ? (
+          {allRecommendations(report).length === 0 ? (
             <p className="text-sm text-foreground/70">No recommendations for this period.</p>
           ) : (
             <ul className="list-inside list-disc text-sm">
-              {report.recommendations.map((recommendation, index) => (
+              {allRecommendations(report).map((recommendation, index) => (
                 <li key={index}>{recommendation}</li>
               ))}
             </ul>
           )}
-        </section>
+        </section>}
       </div>
     </div>
   );

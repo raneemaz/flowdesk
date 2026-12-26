@@ -13,13 +13,11 @@ app.invitations.service.create_invitation's send_email_fn parameter),
 the same dependency-injection pattern used for fakeredis elsewhere.
 """
 
-import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from flask import current_app
-
-logger = logging.getLogger(__name__)
 
 
 class EmailDeliveryError(Exception):
@@ -41,7 +39,11 @@ def send_email(*, to: str, subject: str, body: str) -> None:
         # going to connect. ProductionConfig can never reach this
         # branch - app.create_app() refuses to start without
         # SMTP_HOST set when FLASK_ENV=production.
-        logger.info("EMAIL (no SMTP_HOST configured) to=%s subject=%r\n%s", to, subject, body)
+        # Through Flask's own logger: it prints to the console whenever
+        # debug mode is on (`flask run` in development), so a developer
+        # can open the verification or invitation link. The module
+        # logger's INFO records were never shown anywhere.
+        current_app.logger.info("EMAIL (no SMTP_HOST configured) to=%s subject=%r\n%s", to, subject, body)
         return
 
     message = EmailMessage()
@@ -53,7 +55,11 @@ def send_email(*, to: str, subject: str, body: str) -> None:
     try:
         with smtplib.SMTP(host, config["SMTP_PORT"], timeout=10) as client:
             if config["SMTP_USE_TLS"]:
-                client.starttls()
+                # An explicit verifying context: without one, smtplib
+                # falls back to an unverified context that accepts any
+                # certificate for any host, so an on-path attacker could
+                # read the login credentials and message bodies below.
+                client.starttls(context=ssl.create_default_context())
             username = config["SMTP_USERNAME"]
             password = config["SMTP_PASSWORD"]
             if username and password:

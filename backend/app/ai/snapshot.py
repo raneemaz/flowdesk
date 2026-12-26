@@ -37,9 +37,11 @@ this function, unlike every `scope`-taking call in
 `caller_membership_id=None` below is genuinely never read -
 `get_employee_performance` only consults it when `scope == OWN`,
 which this call never passes; a real membership id would misleadingly
-imply some specific member is "asking". Likewise
-`caller_role=MembershipRole.OWNER` is never read - `get_financial_
-analytics` only consults `caller_role` when `scope == LIMITED`.
+imply some specific member is "asking". `caller_role=MembershipRole.
+OWNER` is now read (`get_financial_analytics` also requires a role
+holding `FINANCIAL_REPORTS_VIEW`); OWNER is passed because this is an
+org-level snapshot, not any member's own view, and `include_finance=
+True` on the overview call for the same reason.
 
 **Serialization mirrors `app.analytics.routes`'s own JSON response
 bodies exactly** (`str()` for `Decimal`, `.isoformat()` for `date`,
@@ -62,6 +64,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from app.ai.limits import limit_statement_time
 from app.analytics.service import (
     get_department_analytics,
     get_employee_performance,
@@ -146,16 +149,56 @@ def _serialize_finance(analytics: dict) -> dict[str, Any]:
     }
 
 
+_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected")
+
+
+def split_finance_snapshot(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Splits a `build_weekly_metrics_snapshot` result into
+    `(operational, finance)` for the two separate AI calls
+    (`app.ai.service.generate_report_for_organization`, spec Section
+    35 #9). `operational` is the whole snapshot minus every money
+    figure: no `finance` key and no `overview.monthly_invoiced`/
+    `monthly_collected`. `finance` holds exactly those: the `finance`
+    section plus the overview's two money fields under
+    `overview_money`. Neither input dict is modified."""
+    overview = dict(snapshot.get("overview") or {})
+    overview_money = {key: overview.pop(key) for key in _OVERVIEW_MONEY_FIELDS if key in overview}
+    operational = {key: value for key, value in snapshot.items() if key not in ("finance", "overview")}
+    operational["overview"] = overview
+    finance = {"finance": snapshot.get("finance"), "overview_money": overview_money}
+    return operational, finance
+
+
 def build_weekly_metrics_snapshot(
     organization_id: uuid.UUID,
     organization_timezone: str,
     *,
     period_start: date,
     period_end: date,
+    deadline=None,
 ) -> dict[str, Any]:
+    """`deadline` (an `app.ai.limits.AIDeadline`, optional): before each
+    analytics group the transaction-local `statement_timeout` is reset to
+    the time left, so the snapshot as a whole - not each group - stays
+    inside the deadline; raises `AIDeadlineExceededError` once it's up."""
+    # include_finance=True / MembershipRole.OWNER below: the weekly AI
+    # report is an organization-level artifact, not built for one
+    # caller, and Managers keep AI Reports by product decision (spec
+    # Section 35 #9 keeps AI Reports for Managers but finance figures
+    # for Owner/Accountant only). The stored snapshot keeps the finance
+    # figures; app.ai_reports.service.public_ai_report_dict withholds
+    # them per viewer, and app.ai.service keeps them out of the
+    # Manager-visible narrative by generating finance separately.
+    limit_statement_time(deadline)
     overview = get_overview_metrics(
-        organization_id, organization_timezone, PermissionScope.FULL, period_start=period_start, period_end=period_end
+        organization_id,
+        organization_timezone,
+        PermissionScope.FULL,
+        period_start=period_start,
+        period_end=period_end,
+        include_finance=True,
     )
+    limit_statement_time(deadline)
     employees = get_employee_performance(
         organization_id,
         organization_timezone,
@@ -164,14 +207,16 @@ def build_weekly_metrics_snapshot(
         period_start=period_start,
         period_end=period_end,
     )
+    limit_statement_time(deadline)
     departments = get_department_analytics(
         organization_id, organization_timezone, PermissionScope.FULL, period_start=period_start, period_end=period_end
     )
+    limit_statement_time(deadline)
     finance = get_financial_analytics(
         organization_id,
         organization_timezone,
         PermissionScope.FULL,
-        MembershipRole.OWNER,  # caller_role - never read for FULL scope, see module docstring
+        MembershipRole.OWNER,  # caller_role - an org-level snapshot, not a caller's view; see comment above
         period_start=period_start,
         period_end=period_end,
     )

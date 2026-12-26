@@ -179,6 +179,30 @@ describe("SettingsPage", () => {
     expect(screen.queryByLabelText("Role for Dee")).not.toBeInTheDocument();
   });
 
+  it("does not let a manager grant, change or remove the Accountant role", async () => {
+    mockAuthenticated("manager");
+    vi.spyOn(settingsApi, "listMembers").mockResolvedValue([
+      MEMBERS[0],
+      MEMBERS[1],
+      { membership_id: "m4", user_id: "u4", name: "Eve", email: "eve@example.com", role: "accountant", status: "active", joined_at: "now" },
+    ]);
+    const user = userEvent.setup();
+    renderPage("/settings?section=members");
+
+    const bea = await screen.findByLabelText("Role for Bea");
+    const options = Array.from((bea as HTMLSelectElement).options).map((option) => option.value);
+    expect(options).toEqual(["employee", "customer_support"]);
+    // An existing Accountant is read-only for a manager: no role picker,
+    // no Remove access.
+    expect(screen.queryByLabelText("Role for Eve")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove access" })).toHaveLength(1);
+
+    // The invite dialog offers no Accountant either.
+    await user.click(screen.getByRole("button", { name: "+ Invite employee" }));
+    const inviteRole = await screen.findByLabelText("Role", { exact: true });
+    expect(Array.from((inviteRole as HTMLSelectElement).options).map((option) => option.value)).not.toContain("accountant");
+  });
+
   it("updates the signed-in user's name", async () => {
     mockAuthenticated("employee");
     const updateSpy = vi.spyOn(settingsApi, "updateProfile").mockResolvedValue({ ...USER, name: "Ada Lovelace" });
@@ -241,5 +265,74 @@ describe("SettingsPage", () => {
 
     expect(await screen.findByText("The two new passwords don't match.")).toBeInTheDocument();
     expect(changeSpy).not.toHaveBeenCalled();
+  });
+  it("uploads a logo and shows it from the API", async () => {
+    mockAuthenticated("owner");
+    const withLogo = { ...ORG, logo: "/api/v1/organizations/org-1/logo?v=abc" };
+    const uploadSpy = vi.spyOn(settingsApi, "uploadOrganizationLogo").mockResolvedValue(withLogo);
+    const user = userEvent.setup();
+    renderPage();
+
+    const file = new File(["png-bytes"], "logo.png", { type: "image/png" });
+    await user.upload(await screen.findByLabelText("Upload logo"), file);
+
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith("org-1", file, "csrf-abc"));
+    expect(await screen.findByText("Logo updated.")).toBeInTheDocument();
+  });
+
+  it("refuses a non-PNG/JPEG file before uploading", async () => {
+    mockAuthenticated("owner");
+    const uploadSpy = vi.spyOn(settingsApi, "uploadOrganizationLogo");
+    const user = userEvent.setup({ applyAccept: false });
+    renderPage();
+
+    const file = new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" });
+    await user.upload(await screen.findByLabelText("Upload logo"), file);
+
+    expect(await screen.findByText("Choose a PNG or JPEG image.")).toBeInTheDocument();
+    expect(uploadSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows the stored logo with replace and remove for an owner", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([
+      { organization: { ...ORG, logo: "/api/v1/organizations/org-1/logo?v=abc" }, role: "owner", status: "active", joined_at: "now" },
+    ]);
+    sessionStorage.setItem("flowdesk:csrf_token", "csrf-abc");
+    const removeSpy = vi.spyOn(settingsApi, "removeOrganizationLogo").mockResolvedValue(ORG);
+    const user = userEvent.setup();
+    renderPage();
+
+    const image = await screen.findByRole("img", { name: "Acme Inc logo" });
+    expect(image).toHaveAttribute("src", "/api/v1/organizations/org-1/logo?v=abc");
+    expect(screen.getByRole("button", { name: "Replace logo" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(removeSpy).toHaveBeenCalledWith("org-1", "csrf-abc"));
+  });
+
+  it("tells the owner to re-upload a logo that was only a link, without loading it", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([
+      {
+        organization: { ...ORG, legacy_logo_url: "https://old.example.com/logo.png" },
+        role: "owner",
+        status: "active",
+        joined_at: "now",
+      },
+    ]);
+    sessionStorage.setItem("flowdesk:csrf_token", "csrf-abc");
+    renderPage();
+
+    expect(await screen.findByText(/Logo links are no longer used on invoices/)).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("does not offer logo controls to an employee", async () => {
+    mockAuthenticated("employee");
+    renderPage();
+
+    expect(await screen.findByText("No logo")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Upload logo" })).not.toBeInTheDocument();
   });
 });

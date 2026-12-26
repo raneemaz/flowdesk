@@ -1,8 +1,9 @@
 """Shared Flask extension instances, initialized against the app in create_app()."""
-from flask import g
+import ipaddress
+
+from flask import g, request
 from flask_cors import CORS
 from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from flask_migrate import Migrate
 from flask_session import Session
 from flask_sqlalchemy import SQLAlchemy
@@ -31,7 +32,26 @@ sess = Session()
 # deployment. No default limit is applied here (`default_limits=[]`,
 # implicit) - only the specific auth routes that opt in via `@limiter.limit(...)`
 # are throttled, never a blanket limit on every route.
-limiter = Limiter(key_func=get_remote_address)
+def client_ip_key() -> str:
+    """Per-IP rate-limit key. IPv4 addresses are used as they are; IPv6
+    addresses are grouped by their /64 network, because one subscriber
+    is normally given a whole /64 and could otherwise rotate through
+    billions of addresses to get a fresh bucket for every few requests
+    (F10). request.remote_addr is already the real client address
+    (app/proxy.py)."""
+    raw = request.remote_addr or "127.0.0.1"
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network(((int(address) >> 64) << 64, 64)))
+    return raw
+
+
+limiter = Limiter(key_func=client_ip_key)
 
 # FD-065: the frontend (Vercel) and backend (Render) are separate
 # origins in production, unlike local dev where Vite's own proxy
@@ -55,4 +75,4 @@ def current_user_key() -> str:
     a user can't dodge a quota by switching networks and colleagues behind
     one office IP don't share it. Falls back to the IP if no user is set."""
     user = getattr(g, "current_user", None)
-    return f"user:{user.id}" if user is not None else get_remote_address()
+    return f"user:{user.id}" if user is not None else client_ip_key()

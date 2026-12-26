@@ -1,12 +1,21 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 
-// Cloudflare Turnstile bot check (sign-up and login). Off unless
-// VITE_TURNSTILE_SITE_KEY is set - the backend's TURNSTILE_SECRET must
+// Cloudflare Turnstile bot check. Off unless VITE_TURNSTILE_SITE_KEY is
+// set (it must be in production) - the backend's TURNSTILE_SECRET must
 // be set alongside it, since the server redeems the token
 // (app/auth/turnstile.py). Tokens are single-use, so callers reset the
 // widget after every submit attempt that doesn't navigate away.
+//
+// Two widgets: the base one (Invisible / Non-interactive in Cloudflare)
+// for sign-up, login, resend and password reset, and a separate Managed
+// one (VITE_TURNSTILE_CHALLENGE_SITE_KEY) only for the login challenge
+// after repeated failed logins, so that challenge costs more to solve.
 
 export const TURNSTILE_SITE_KEY: string = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? "";
+// Outside production the backend accepts base-widget tokens for the
+// challenge when no challenge secret is set, so fall back to the base key.
+export const TURNSTILE_CHALLENGE_SITE_KEY: string =
+  import.meta.env.VITE_TURNSTILE_CHALLENGE_SITE_KEY || TURNSTILE_SITE_KEY;
 
 interface TurnstileApi {
   render: (el: HTMLElement, options: Record<string, unknown>) => string;
@@ -46,13 +55,15 @@ export interface TurnstileHandle {
 }
 
 interface TurnstileProps {
-  /** Must match the backend's expected action ("signup" / "login"). */
+  /** Must match the backend's expected action ("signup", "login", "login-challenge", "resend-verification", "password-reset"). */
   action: string;
+  /** Which widget: defaults to the base one; pass TURNSTILE_CHALLENGE_SITE_KEY for the login challenge. */
+  siteKey?: string;
   /** Called with a fresh token, or null when it expires or errors. */
   onToken: (token: string | null) => void;
 }
 
-export const Turnstile = forwardRef<TurnstileHandle, TurnstileProps>(function Turnstile({ action, onToken }, ref) {
+export const Turnstile = forwardRef<TurnstileHandle, TurnstileProps>(function Turnstile({ action, onToken, siteKey = TURNSTILE_SITE_KEY }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
@@ -71,7 +82,7 @@ export const Turnstile = forwardRef<TurnstileHandle, TurnstileProps>(function Tu
       .then((api) => {
         if (cancelled || !containerRef.current) return;
         widgetIdRef.current = api.render(containerRef.current, {
-          sitekey: TURNSTILE_SITE_KEY,
+          sitekey: siteKey,
           action,
           theme: "light",
           callback: (token: string) => onTokenRef.current(token),
@@ -85,7 +96,7 @@ export const Turnstile = forwardRef<TurnstileHandle, TurnstileProps>(function Tu
       if (widgetIdRef.current && window.turnstile) window.turnstile.remove(widgetIdRef.current);
       widgetIdRef.current = null;
     };
-  }, [action]);
+  }, [action, siteKey]);
 
   return <div ref={containerRef} className="min-h-[65px]" data-testid="turnstile" />;
 });

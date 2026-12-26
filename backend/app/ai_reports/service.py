@@ -31,13 +31,32 @@ report** (Epic E08's own acceptance criterion): `generate_and_store_report`
 adds no `except` of its own around the generation call -
 `AIReportGenerationError` from `app.ai.service` propagates unchanged,
 and nothing is ever written to the database unless generation
-actually succeeded first."""
+actually succeeded first.
 
+**Finance is withheld per viewer, not per report** (spec Section 35
+#9: finance figures are Owner/Accountant only; Managers keep AI
+Reports). A weekly report is one row the whole organization shares,
+so the stored row always keeps everything, and
+`public_ai_report_dict` decides at read time what a given viewer
+gets. For a viewer without `FINANCIAL_REPORTS_VIEW` it nulls
+`metrics_snapshot.finance` and `metrics_snapshot.overview.monthly_*`
+and blanks the finance narrative (`summary.financial_overview`/
+`financial_recommendations`/`financial_missing_data`). That is
+enough because `app.ai.service` writes every other section from a
+finance-free snapshot (see `app.ai.schemas`). Reports stored before
+that split (no `financial_recommendations` key in `summary`) had
+every section written from the full snapshot, so for those the whole
+narrative and recommendations are withheld from such viewers
+(`narrative_withheld: true`); their redacted metrics stay visible."""
+
+import copy
 import uuid
 from datetime import date
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
+from app.ai.limits import AIDeadline, AIUsageContext, allow_result_statement_time
 from app.ai.providers import AIProvider
 from app.ai.schemas import WeeklyReportOutput
 from app.ai.service import generate_report_for_organization
@@ -46,6 +65,26 @@ from app.extensions import db
 from app.models import AIReport, Organization
 
 _PROVIDER_NAME = "anthropic"  # the one real AIProvider this project implements (FD-055, Section 35 decision #12)
+
+
+def report_already_exists_error() -> APIError:
+    return APIError(
+        "A report for this organization, type, and period already exists.",
+        status_code=409,
+        code="REPORT_ALREADY_EXISTS",
+        details={"period": "a report for this period already exists"},
+    )
+
+
+def ai_report_exists(organization_id: uuid.UUID, report_type: str, period_start: date, period_end: date) -> bool:
+    return (
+        db.session.query(AIReport.id)
+        .filter_by(
+            organization_id=organization_id, report_type=report_type, period_start=period_start, period_end=period_end
+        )
+        .first()
+        is not None
+    )
 
 
 def save_ai_report(
@@ -68,6 +107,11 @@ def save_ai_report(
             "financial_overview": report.financial_overview,
             "operational_problems": report.operational_problems,
             "missing_data": report.missing_data,
+            # Finance-only call's output (app.ai.service); its presence
+            # also marks the report as finance-separated - see
+            # public_ai_report_dict.
+            "financial_recommendations": report.financial_recommendations,
+            "financial_missing_data": report.financial_missing_data,
         },
         recommendations=report.recommendations,
         model=report.model,
@@ -79,12 +123,7 @@ def save_ai_report(
         db.session.commit()
     except IntegrityError as exc:
         db.session.rollback()
-        raise APIError(
-            "A report for this organization, type, and period already exists.",
-            status_code=409,
-            code="REPORT_ALREADY_EXISTS",
-            details={"period": "a report for this period already exists"},
-        ) from exc
+        raise report_already_exists_error() from exc
     return ai_report
 
 
@@ -95,11 +134,69 @@ def generate_and_store_report(
     period_end: date,
     report_type: str = "weekly",
     provider: AIProvider | None = None,
+    deadline: AIDeadline | None = None,
+    usage: AIUsageContext | None = None,
 ) -> AIReport:
+    # Checked before the paid AI call (F11/F13): a period that already
+    # has a report is refused without spending budget or holding a
+    # worker for the generation. The unique constraint in
+    # save_ai_report still closes the race between two concurrent calls.
+    if ai_report_exists(organization.id, report_type, period_start, period_end):
+        raise report_already_exists_error()
     generated = generate_report_for_organization(
-        organization, period_start=period_start, period_end=period_end, provider=provider
+        organization,
+        period_start=period_start,
+        period_end=period_end,
+        provider=provider,
+        deadline=deadline,
+        usage=usage,
     )
+    if deadline is not None:
+        allow_result_statement_time()
     return save_ai_report(organization.id, report_type, generated.metrics_snapshot, generated.output)
+
+
+_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected")
+_NON_FINANCE_NARRATIVE_FIELDS = ("business_overview", "employee_productivity", "operational_problems")
+
+
+def public_ai_report_dict(report: AIReport, *, include_finance: bool) -> dict[str, Any]:
+    """The one serializer every AI report response uses.
+    `include_finance` must be `can_view_financial_reports(<caller's own
+    membership role>)` - it has no default so no caller can forget it.
+    See this module's docstring for what is withheld and why. Adds two
+    flags to `AIReport.to_public_dict()`: `finance_redacted` (finance
+    parts withheld from this viewer) and `narrative_withheld` (an older,
+    not finance-separated report whose whole narrative is withheld)."""
+    data = report.to_public_dict()
+    data["finance_redacted"] = not include_finance
+    data["narrative_withheld"] = False
+    if include_finance:
+        return data
+
+    snapshot = copy.deepcopy(data["metrics_snapshot"]) if isinstance(data["metrics_snapshot"], dict) else {}
+    if "finance" in snapshot:
+        snapshot["finance"] = None
+    overview = snapshot.get("overview")
+    if isinstance(overview, dict):
+        for key in _OVERVIEW_MONEY_FIELDS:
+            if key in overview:
+                overview[key] = None
+    data["metrics_snapshot"] = snapshot
+
+    summary = dict(data["summary"]) if isinstance(data["summary"], dict) else {}
+    finance_separated = "financial_recommendations" in summary
+    summary["financial_overview"] = None
+    summary["financial_recommendations"] = []
+    summary["financial_missing_data"] = []
+    if not finance_separated:
+        for key in _NON_FINANCE_NARRATIVE_FIELDS:
+            summary[key] = None
+        summary["missing_data"] = []
+        data["recommendations"] = []
+        data["narrative_withheld"] = True
+    data["summary"] = summary
+    return data
 
 
 def list_ai_reports(organization_id: uuid.UUID, *, page: int, per_page: int) -> tuple[list[AIReport], int]:

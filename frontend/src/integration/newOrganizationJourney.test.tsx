@@ -22,7 +22,7 @@ afterEach(() => {
 describe("new organization journey", () => {
   it("a brand-new user registers, logs in, creates their first organization, and lands on a fully-wired dashboard", async () => {
     vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
-    vi.spyOn(authApi, "register").mockResolvedValue(USER);
+    vi.spyOn(authApi, "register").mockResolvedValue(null);
     vi.spyOn(authApi, "login").mockResolvedValue({ user: USER, csrf_token: "csrf-token-1" });
 
     // listOrganizations answers "no orgs yet" until createOrganization
@@ -43,14 +43,18 @@ describe("new organization journey", () => {
     await user.click(screen.getAllByRole("link", { name: "Create your workspace" })[0]);
 
     await waitFor(() => expect(screen.getByRole("heading", { name: "Create your FlowDesk account" })).toBeInTheDocument());
-    await user.type(screen.getByLabelText("Name"), "Ada Owner");
+    // Email-first sign-up: only the address here; the name and password
+    // are chosen on the emailed link's /verify-email page
+    // (VerifyEmailPage.test.tsx covers that step).
     await user.type(screen.getByLabelText("Email"), USER.email);
-    await user.type(screen.getByLabelText("Password"), "correct horse battery");
-    await user.type(screen.getByLabelText("Confirm password"), "correct horse battery");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    // Registration never starts a session (docs/API.md) - the journey
-    // continues on /login, not straight into the app.
+    // Registration never starts a session and needs the emailed link
+    // confirmed first (docs/API.md) - the journey shows "check your
+    // email", then (once confirmed) continues on /login, not straight
+    // into the app.
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Log in" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Log in to FlowDesk" })).toBeInTheDocument());
     await user.type(screen.getByLabelText("Email"), USER.email);
     await user.type(screen.getByLabelText("Password"), "correct horse battery");

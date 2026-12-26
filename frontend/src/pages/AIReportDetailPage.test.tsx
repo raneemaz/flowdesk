@@ -48,6 +48,8 @@ const REPORT: AIReportPublic = {
   provider: "anthropic",
   generated_at: "2026-01-12T06:00:00Z",
   created_at: "2026-01-12T06:00:00Z",
+  finance_redacted: false,
+  narrative_withheld: false,
 };
 
 function membership(role: MembershipPublic["role"] = "owner"): MembershipPublic {
@@ -105,6 +107,66 @@ describe("AIReportDetailPage", () => {
     // never mixed into the factual ones above.
     expect(screen.getByText("Advisory")).toBeInTheDocument();
     expect(screen.getByText("Follow up on the overdue task.")).toBeInTheDocument();
+  });
+
+  it("leaves out the finance section and finance recommendations when finance is redacted (Manager)", async () => {
+    mockAuthenticated();
+    vi.spyOn(aiReportsApi, "getAIReport").mockResolvedValue({
+      ...REPORT,
+      finance_redacted: true,
+      summary: {
+        ...REPORT.summary,
+        financial_overview: null,
+        financial_recommendations: [],
+        financial_missing_data: [],
+      },
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("5 active tasks.")).toBeInTheDocument();
+    expect(screen.queryByText("Financial overview")).not.toBeInTheDocument();
+    expect(screen.queryByText("Invoiced $1000.")).not.toBeInTheDocument();
+    expect(screen.getByText("Follow up on the overdue task.")).toBeInTheDocument();
+  });
+
+  it("shows the finance section and finance recommendations to a viewer with finance access", async () => {
+    mockAuthenticated();
+    vi.spyOn(aiReportsApi, "getAIReport").mockResolvedValue({
+      ...REPORT,
+      summary: { ...REPORT.summary, financial_recommendations: ["Chase the overdue invoice."], financial_missing_data: [] },
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("Financial overview")).toBeInTheDocument();
+    expect(screen.getByText("Invoiced $1000.")).toBeInTheDocument();
+    expect(screen.getByText("Chase the overdue invoice.")).toBeInTheDocument();
+  });
+
+  it("explains a withheld narrative on an older report instead of showing empty sections", async () => {
+    mockAuthenticated();
+    vi.spyOn(aiReportsApi, "getAIReport").mockResolvedValue({
+      ...REPORT,
+      finance_redacted: true,
+      narrative_withheld: true,
+      summary: {
+        business_overview: null,
+        employee_productivity: null,
+        financial_overview: null,
+        operational_problems: null,
+        missing_data: [],
+        financial_recommendations: [],
+        financial_missing_data: [],
+      },
+      recommendations: [],
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole("note")).toHaveTextContent("only available to roles with access to financial reports");
+    expect(screen.queryByText("Business overview")).not.toBeInTheDocument();
+    expect(screen.queryByText("Advisory")).not.toBeInTheDocument();
   });
 
   it("omits the missing-data section entirely when there is nothing missing", async () => {

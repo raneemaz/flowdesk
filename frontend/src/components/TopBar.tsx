@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Bell, LogOut, Menu } from "lucide-react";
@@ -48,6 +49,18 @@ export function TopBar({ onMenuClick }: TopBarProps = {}) {
   });
   const unreadCount = unreadCountData?.meta.total ?? 0;
 
+  // logout() rejects when the server could not end the session; the user
+  // is then still signed in and must be told so, not shown a sign-out.
+  const [logoutFailed, setLogoutFailed] = useState(false);
+  async function handleLogout() {
+    setLogoutFailed(false);
+    try {
+      await logout();
+    } catch {
+      setLogoutFailed(true);
+    }
+  }
+
   // One row at every width: on phones the org picker takes the free space
   // and Notifications / Log out become icons (their accessible names stay
   // the same); the user's name shows from md up.
@@ -88,7 +101,12 @@ export function TopBar({ onMenuClick }: TopBarProps = {}) {
             {activeMembership && ` · ${ROLE_LABELS[activeMembership.role] ?? activeMembership.role}`}
           </p>
         )}
-        <Button type="button" size="sm" variant="outline" className="max-sm:w-9 max-sm:px-0" onClick={() => void logout()}>
+        {logoutFailed && (
+          <p role="alert" className="text-sm text-destructive">
+            Log out failed. You are still signed in - try again.
+          </p>
+        )}
+        <Button type="button" size="sm" variant="outline" className="max-sm:w-9 max-sm:px-0" onClick={() => void handleLogout()}>
           <LogOut className="h-4 w-4 sm:hidden" aria-hidden="true" />
           <span className="sr-only sm:not-sr-only">Log out</span>
         </Button>

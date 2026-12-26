@@ -53,7 +53,9 @@ export function OwnerDashboard({ organizationId }: { organizationId: string }) {
       </Section>
 
       <Section title="Financial overview (this month)">
-        {overviewQuery.data && (
+        {/* The backend nulls these for roles without financial-report
+            access; an Owner always has it, but never render "null". */}
+        {overviewQuery.data && overviewQuery.data.monthly_invoiced !== null && overviewQuery.data.monthly_collected !== null && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <StatCard label="Invoiced" value={overviewQuery.data.monthly_invoiced} />
             <StatCard label="Collected" value={overviewQuery.data.monthly_collected} />

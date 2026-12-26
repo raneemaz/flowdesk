@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.ai.snapshot import build_weekly_metrics_snapshot
+from app.ai.snapshot import build_weekly_metrics_snapshot, split_finance_snapshot
 from app.extensions import db
 from app.models import (
     Customer,
@@ -241,3 +241,26 @@ def test_snapshot_handles_an_organization_with_no_activity_gracefully(app):
     for row in snapshot["employees"]:
         assert row["completion_rate"] is None
         assert row["avg_completion_time_hours"] is None
+
+
+def test_split_finance_snapshot_keeps_every_money_figure_out_of_the_operational_half():
+    """Spec Section 35 #9: the main AI call (whose text Managers see)
+    gets only the operational half."""
+    snapshot = {
+        "overview": {"employee_count": 2, "monthly_invoiced": "100.00", "monthly_collected": "40.00"},
+        "employees": [{"name": "Ada"}],
+        "departments": [],
+        "finance": {"total_invoiced": "100.00"},
+    }
+
+    operational, finance = split_finance_snapshot(snapshot)
+
+    assert operational == {"overview": {"employee_count": 2}, "employees": [{"name": "Ada"}], "departments": []}
+    assert finance == {
+        "finance": {"total_invoiced": "100.00"},
+        "overview_money": {"monthly_invoiced": "100.00", "monthly_collected": "40.00"},
+    }
+    assert "100.00" not in json.dumps(operational)
+    # The input is not modified.
+    assert snapshot["overview"]["monthly_invoiced"] == "100.00"
+    assert "finance" in snapshot

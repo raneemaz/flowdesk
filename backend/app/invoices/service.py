@@ -45,6 +45,20 @@ from app.extensions import db
 from app.models import Customer, CustomerStatus, DiscountType, Invoice, InvoiceLineItem, InvoiceStatus, Payment
 
 _CENT = Decimal("0.01")
+# The largest value a money column (Numeric(12, 2)) can hold. A line
+# total or invoice total above it would overflow the column and fail as
+# a database error (500); it is refused as a validation error instead.
+MAX_MONEY = Decimal("9999999999.99")
+
+
+def _ensure_fits(field: str, value: Decimal) -> None:
+    if value > MAX_MONEY:
+        raise APIError(
+            "This amount is too large.",
+            status_code=422,
+            code="AMOUNT_TOO_LARGE",
+            details={field: f"must not exceed {MAX_MONEY}"},
+        )
 
 
 def _round_money(value: Decimal) -> Decimal:
@@ -107,6 +121,8 @@ def recalculate_invoice(invoice: Invoice) -> None:
         discount_total = invoice.discount_value
 
     total = subtotal + tax_total - discount_total
+    for field, value in (("subtotal", subtotal), ("tax_total", tax_total), ("total", total)):
+        _ensure_fits(field, value)
     if total < Decimal("0.00"):
         # Not necessarily the discount's fault - e.g. a negative line
         # quantity (unvalidated by this task) could also drive this -
@@ -138,6 +154,8 @@ def build_line_item(
     recalculate the parent invoice; the caller (FD-042) is responsible
     for both, the same "service functions don't own the transaction"
     convention every other function here follows."""
+    line_total = compute_line_total(quantity, unit_price)
+    _ensure_fits("line_total", line_total)
     return InvoiceLineItem(
         organization_id=organization_id,
         invoice_id=invoice_id,
@@ -145,7 +163,7 @@ def build_line_item(
         quantity=quantity,
         unit_price=unit_price,
         tax_rate=tax_rate,
-        line_total=compute_line_total(quantity, unit_price),
+        line_total=line_total,
     )
 
 
@@ -286,9 +304,11 @@ def create_invoice(
             f"Could not generate a unique invoice_number after {_MAX_INVOICE_NUMBER_ATTEMPTS} attempts: {last_error}"
         )
 
-    invoice.line_items = _build_line_items(organization_id, invoice.id, line_items)
-
     try:
+        # Inside the guard: building a line item can refuse an amount too
+        # large to store (AMOUNT_TOO_LARGE) after the invoice row was
+        # flushed above.
+        invoice.line_items = _build_line_items(organization_id, invoice.id, line_items)
         recalculate_invoice(invoice)
     except APIError:
         db.session.rollback()
@@ -440,14 +460,15 @@ def update_invoice(organization_id: uuid.UUID, invoice_id: uuid.UUID, fields: di
         invoice.customer_id = fields["customer_id"]
     if "currency" in fields:
         _set_currency(invoice, fields["currency"])
-    if "line_items" in fields:
-        invoice.line_items = _build_line_items(organization_id, invoice.id, fields["line_items"])
-
     for field in _EDITABLE_INVOICE_FIELDS:
         if field in fields:
             setattr(invoice, field, fields[field])
 
     try:
+        # Building line items can refuse an amount too large to store
+        # (AMOUNT_TOO_LARGE); roll back either way.
+        if "line_items" in fields:
+            invoice.line_items = _build_line_items(organization_id, invoice.id, fields["line_items"])
         recalculate_invoice(invoice)
     except APIError:
         db.session.rollback()

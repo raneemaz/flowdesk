@@ -43,6 +43,10 @@ category boundaries used here:
   analytics") - same scope+role disambiguation pattern
   `app.activity.service.list_activity` already established for a
   LIMITED value with more than one meaning.
+  On top of that the caller's role must hold `FINANCIAL_REPORTS_VIEW`
+  (spec Section 35 #9: Owner/Accountant only), so a Manager's FULL
+  `ANALYTICS_VIEW` no longer reaches it; `get_overview_metrics`' two
+  money fields follow the same rule via its `include_finance` flag.
 
 **CustomerSupport's own LIMITED grant ("the customer/request analytics
 subset (volume, resolution time)") has no matching function here** -
@@ -94,6 +98,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func
 
 from app.authz.permissions import PermissionScope
+from app.authz.service import can_view_financial_reports
 from app.errors import APIError
 from app.extensions import db
 from app.invoices.service import get_financial_summary
@@ -246,6 +251,7 @@ def get_overview_metrics(
     *,
     period_start: date,
     period_end: date,
+    include_finance: bool,
     now: datetime | None = None,
 ) -> dict:
     """FR-030. FULL scope only. `employee_count`/`active_tasks`/
@@ -259,7 +265,18 @@ def get_overview_metrics(
     overdue-invoice refresh as a side effect) rather than duplicating
     it; `monthly_invoiced` is this module's own query, since
     `get_financial_summary`'s own `total_invoiced` is deliberately
-    all-time, not period-scoped (FD-044)."""
+    all-time, not period-scoped (FD-044).
+
+    **`include_finance` is security-relevant and has no default**, so
+    every caller must decide it explicitly. Over a custom all-time
+    range the two money fields equal `total_invoiced`/`total_collected`
+    (and so the outstanding balance), and single-day ranges rebuild
+    `revenue_by_day` - the same data `get_financial_analytics` reserves
+    for `FINANCIAL_REPORTS_VIEW` (spec Section 35 #9: finance analytics
+    is Owner/Accountant only). HTTP and AI-assistant callers pass
+    `can_view_financial_reports(<caller's own membership role>)`; when
+    it is False both money fields come back as `None` and neither
+    money query runs."""
     _require_full_scope(scope)
     _validate_period(period_start, period_end)
     today = _today_in_timezone(organization_timezone, now=now)
@@ -309,18 +326,21 @@ def get_overview_metrics(
         .scalar()
     )
 
-    monthly_invoiced = _sum_decimal(
-        db.session.query(func.sum(Invoice.total)).filter(
-            Invoice.organization_id == organization_id,
-            Invoice.status.in_(_EVER_INVOICED_STATUSES),
-            Invoice.issue_date.isnot(None),
-            Invoice.issue_date >= period_start,
-            Invoice.issue_date <= period_end,
+    monthly_invoiced = None
+    monthly_collected = None
+    if include_finance:
+        monthly_invoiced = _sum_decimal(
+            db.session.query(func.sum(Invoice.total)).filter(
+                Invoice.organization_id == organization_id,
+                Invoice.status.in_(_EVER_INVOICED_STATUSES),
+                Invoice.issue_date.isnot(None),
+                Invoice.issue_date >= period_start,
+                Invoice.issue_date <= period_end,
+            )
         )
-    )
-    monthly_collected = get_financial_summary(
-        organization_id, organization_timezone, period_start=period_start, period_end=period_end, now=now
-    )["monthly_revenue_collected"]
+        monthly_collected = get_financial_summary(
+            organization_id, organization_timezone, period_start=period_start, period_end=period_end, now=now
+        )["monthly_revenue_collected"]
 
     return {
         "period_start": period_start,
@@ -590,8 +610,15 @@ def get_financial_analytics(
     never from request body/query input. There is no route here yet to
     enforce that; FD-052's own route must not wire this from anything
     client-supplied.
+
+    **Also requires `FINANCIAL_REPORTS_VIEW`** (spec Section 35 #9:
+    only Owners and Accountants see finance analytics). `ANALYTICS_VIEW`
+    FULL alone - a Manager - is not enough, so `caller_role` is read
+    for every scope, not only LIMITED.
     """
     if not (scope == PermissionScope.FULL or (scope == PermissionScope.LIMITED and caller_role == MembershipRole.ACCOUNTANT)):
+        raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
+    if not can_view_financial_reports(caller_role):
         raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
     _validate_period(period_start, period_end)
 

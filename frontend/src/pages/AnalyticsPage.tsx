@@ -86,8 +86,14 @@ export function AnalyticsPage() {
               <StatCard label="Completed tasks" value={String(overviewQuery.data.completed_tasks)} />
               <StatCard label="Overdue tasks" value={String(overviewQuery.data.overdue_tasks)} />
               <StatCard label="Open requests" value={String(overviewQuery.data.open_requests)} />
-              <StatCard label="Invoiced" value={overviewQuery.data.monthly_invoiced} />
-              <StatCard label="Collected" value={overviewQuery.data.monthly_collected} />
+              {/* Money totals only for roles with financial-report access;
+                  the backend sends null to everyone else (e.g. Manager). */}
+              {canSeeFinance && overviewQuery.data.monthly_invoiced !== null && (
+                <StatCard label="Invoiced" value={overviewQuery.data.monthly_invoiced} />
+              )}
+              {canSeeFinance && overviewQuery.data.monthly_collected !== null && (
+                <StatCard label="Collected" value={overviewQuery.data.monthly_collected} />
+              )}
             </div>
           )}
         </Section>

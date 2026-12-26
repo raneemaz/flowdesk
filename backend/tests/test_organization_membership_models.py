@@ -51,7 +51,8 @@ def test_organization_optional_fields_are_nullable(db_session):
     db_session.add(org)
     db_session.commit()
 
-    assert org.logo is None
+    assert org.legacy_logo_url is None
+    assert org.logo_image is None
     assert org.email is None
     assert org.phone is None
     assert org.address is None

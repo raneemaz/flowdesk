@@ -14,6 +14,10 @@ Flask-Session==0.8.0
 redis==8.1.0
 tzdata==2026.6
 weasyprint==70.0
+# Already installed as a WeasyPrint dependency; pinned because
+# app/organizations/logo.py uses it directly to validate and re-encode
+# uploaded logos.
+Pillow==13.0.0
 celery[redis]==5.7.0
 Flask-Limiter==4.1.1
 Flask-Cors==6.0.5

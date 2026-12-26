@@ -65,7 +65,7 @@ describe("EmployeeDashboard", () => {
       { membership_id: "m2", name: "Bob", assigned_tasks: 4, completed_tasks: 1, overdue_tasks: 2, completion_rate: 0.25, avg_completion_time_hours: 3 },
     ]);
     vi.spyOn(activityApi, "listActivity").mockResolvedValue({
-      entries: [{ id: "a1", organization_id: "org-1", actor_membership_id: "m2", action: "task_completed", entity_type: "task", entity_id: "t4", metadata: {}, created_at: "now" }],
+      entries: [{ id: "a1", organization_id: "org-1", actor_membership_id: "m2", action: "task_completed", entity_type: "task", entity_id: "t4", metadata: {}, created_at: "now", amounts_hidden: false }],
       meta: { page: 1, per_page: 5, total: 1, total_pages: 1 },
     });
     vi.spyOn(notificationsApi, "listNotifications").mockResolvedValue({

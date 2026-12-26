@@ -1,6 +1,7 @@
 import enum
+from datetime import datetime
 
-from sqlalchemy import Enum, String
+from sqlalchemy import DateTime, Enum, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.extensions import db
@@ -35,6 +36,14 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
         nullable=False,
         default=UserStatus.ACTIVE,
     )
+    # When the owner of `email` confirmed it (Section 35 open decision
+    # #2). Sign-up only creates a User once its emailed link is
+    # confirmed (app/auth/verification.py), so this is set for every
+    # account created through the API; accounts that existed before
+    # verification was introduced were backfilled by the migration.
+    # login and login_required refuse an account where it is still
+    # NULL whenever EMAIL_VERIFICATION_REQUIRED is on.
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # See Organization.memberships for why passive_deletes=True.
     memberships = relationship(

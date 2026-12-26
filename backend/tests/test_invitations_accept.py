@@ -215,6 +215,69 @@ def test_accepting_while_already_an_active_member_returns_409(client, app, sent_
     assert response.get_json()["error"]["code"] == "ALREADY_A_MEMBER"
 
 
+def test_a_pending_accountant_invitation_from_a_manager_can_no_longer_be_accepted(client, app, sent_emails):
+    """An Accountant invitation a Manager sent before Accountant became
+    Owner-only (2026-12-25) must not grant the role: acceptance
+    re-checks that the inviter may still grant it."""
+    owner_csrf = _register_and_login(client, "owner-legacy@example.com")
+    org = _create_org(client, owner_csrf)
+    # Created by an Owner, then re-attributed to a Manager: the state a
+    # pre-change, Manager-sent invitation is in.
+    invitation = _invite(client, owner_csrf, org["id"], email="legacy-accountant@example.com", role="accountant")
+    token = _extract_token(sent_emails[0]["body"])
+    _register_and_login(client, "legacy-manager@example.com")
+    with app.app_context():
+        manager = db.session.query(User).filter_by(email="legacy-manager@example.com").one()
+        db.session.add(
+            Membership(organization_id=org["id"], user_id=manager.id, role=MembershipRole.MANAGER, status=MembershipStatus.ACTIVE)
+        )
+        stored = db.session.get(Invitation, invitation["id"])
+        stored.inviter_id = manager.id
+        db.session.commit()
+
+    invitee_csrf = _register_and_login(client, "legacy-accountant@example.com")
+    response = _accept(client, invitee_csrf, token)
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "INVITATION_NO_LONGER_VALID"
+    with app.app_context():
+        invitee = db.session.query(User).filter_by(email="legacy-accountant@example.com").one()
+        assert db.session.query(Membership).filter_by(organization_id=org["id"], user_id=invitee.id).count() == 0
+
+
+def test_an_accountant_invitation_fails_once_the_inviting_owner_is_no_longer_an_owner(client, app, sent_emails):
+    owner_csrf = _register_and_login(client, "owner-demoted@example.com")
+    org = _create_org(client, owner_csrf)
+    _invite(client, owner_csrf, org["id"], email="acct-demoted@example.com", role="accountant")
+    token = _extract_token(sent_emails[0]["body"])
+    with app.app_context():
+        owner = db.session.query(User).filter_by(email="owner-demoted@example.com").one()
+        membership = db.session.query(Membership).filter_by(organization_id=org["id"], user_id=owner.id).one()
+        membership.role = MembershipRole.MANAGER
+        db.session.commit()
+
+    invitee_csrf = _register_and_login(client, "acct-demoted@example.com")
+
+    assert _accept(client, invitee_csrf, token).status_code == 409
+
+
+def test_an_employee_invitation_still_works_after_its_sender_leaves(client, app, sent_emails):
+    """Roles a Manager may grant are not re-checked at acceptance."""
+    owner_csrf = _register_and_login(client, "owner-left@example.com")
+    org = _create_org(client, owner_csrf)
+    _invite(client, owner_csrf, org["id"], email="emp-left@example.com", role="employee")
+    token = _extract_token(sent_emails[0]["body"])
+    with app.app_context():
+        owner = db.session.query(User).filter_by(email="owner-left@example.com").one()
+        membership = db.session.query(Membership).filter_by(organization_id=org["id"], user_id=owner.id).one()
+        membership.status = MembershipStatus.INACTIVE
+        db.session.commit()
+
+    invitee_csrf = _register_and_login(client, "emp-left@example.com")
+
+    assert _accept(client, invitee_csrf, token).status_code == 200
+
+
 def test_accepting_grants_exactly_the_invited_role(client, app, sent_emails):
     owner_csrf = _register_and_login(client, "owner7@example.com")
     org = _create_org(client, owner_csrf)
