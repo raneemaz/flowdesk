@@ -195,12 +195,23 @@ def test_finance_csv_payment_reference_line_break_cannot_start_a_formula_record(
         "outstanding_balance": Decimal("0.00"),
         "overdue_invoice_count": 0,
         "monthly_revenue_collected": Decimal("10.00"),
+        "currency": "USD",
+        "currency_totals": [
+            {
+                "currency": "USD",
+                "total_invoiced": Decimal("10.00"),
+                "total_collected": Decimal("10.00"),
+                "outstanding_balance": Decimal("0.00"),
+                "monthly_revenue_collected": Decimal("10.00"),
+            }
+        ],
         "revenue_by_day": [],
         "invoice_distribution": {"paid": 1},
         "recent_payments": [
             SimpleNamespace(
                 payment_date=date(2026, 1, 31),
                 amount=Decimal("10.00"),
+                invoice=SimpleNamespace(currency="USD"),
                 method="Cash",
                 reference=f"x{line_break}=WEBSERVICE(A1);",
             )
@@ -216,7 +227,7 @@ def test_finance_csv_payment_reference_line_break_cannot_start_a_formula_record(
     assert not any(cell.startswith(_FORMULA_STARTERS) for row in semicolon_rows for cell in row)
     # Read with `,`: the quoted reference stays one cell, only the `'`s added.
     comma_rows = list(csv.reader(io.StringIO(csv_text, newline=""), delimiter=","))
-    assert comma_rows[-1] == ["2026-01-31", "10.00", "Cash", f"x{line_break}'=WEBSERVICE(A1);'"]
+    assert comma_rows[-1] == ["2026-01-31", "USD", "10.00", "Cash", f"x{line_break}'=WEBSERVICE(A1);'"]
 
 
 def test_build_overview_export_csv_contains_the_metric_values():
@@ -230,11 +241,13 @@ def test_build_overview_export_csv_contains_the_metric_values():
         "open_requests": 4,
         "monthly_invoiced": Decimal("1000.00"),
         "monthly_collected": Decimal("250.50"),
+        "money_by_currency": [{"currency": "USD", "invoiced": Decimal("1000.00"), "collected": Decimal("250.50")}],
     }
 
     csv_text = build_overview_export(metrics, "Acme Inc", "csv")
 
     assert "3" in csv_text
+    assert "USD" in csv_text
     assert "1000.00" in csv_text
     assert "250.50" in csv_text
 

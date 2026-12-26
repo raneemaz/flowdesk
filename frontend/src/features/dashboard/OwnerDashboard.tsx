@@ -4,6 +4,13 @@ import { Link } from "react-router-dom";
 import { getEmployeeAnalytics, getOverviewAnalytics } from "@/api/analytics";
 import { Loading, QueryError, Section, StatCard } from "@/features/analytics/widgets";
 import { ActivityFeedSummary, InvoicesPaymentsSummary, TaskBoardSummary } from "@/features/dashboard/SummaryWidgets";
+import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
+import type { MoneyByCurrency } from "@/types/analytics";
+
+const OVERVIEW_MONEY_ITEMS = [
+  { label: "Invoiced", value: (row: MoneyByCurrency) => row.invoiced },
+  { label: "Collected", value: (row: MoneyByCurrency) => row.collected },
+];
 
 const CURRENT_MONTH = { period: "current_month" } as const;
 
@@ -55,11 +62,14 @@ export function OwnerDashboard({ organizationId }: { organizationId: string }) {
       <Section title="Financial overview (this month)">
         {/* The backend nulls these for roles without financial-report
             access; an Owner always has it, but never render "null". */}
-        {overviewQuery.data && overviewQuery.data.monthly_invoiced !== null && overviewQuery.data.monthly_collected !== null && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatCard label="Invoiced" value={overviewQuery.data.monthly_invoiced} />
-            <StatCard label="Collected" value={overviewQuery.data.monthly_collected} />
-          </div>
+        {/* F-01: one Invoiced/Collected pair per currency. */}
+        {overviewQuery.data?.money_by_currency && (
+          <PerCurrencyStats
+            rows={overviewQuery.data.money_by_currency}
+            items={OVERVIEW_MONEY_ITEMS}
+            gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-4"
+            renderStat={(label, value, key) => <StatCard key={key} label={label} value={value} />}
+          />
         )}
       </Section>
 

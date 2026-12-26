@@ -135,6 +135,7 @@ def test_outsider_gets_404_for_another_organization(client, org):
     [
         ({"timezone": "Mars/Olympus"}, "timezone"),
         ({"currency": "U$D"}, "currency"),
+        ({"currency": "ABC"}, "currency"),  # F-17: three letters, but not an ISO 4217 code
         ({"name": None}, "name"),
         ({"slug": "hijack"}, "slug"),
         ({"email": "not-an-email"}, "email"),

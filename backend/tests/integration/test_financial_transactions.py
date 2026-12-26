@@ -199,7 +199,9 @@ def test_multiple_invoices_in_different_terminal_states_reconcile_exactly_across
     # --- paid - the lazy overdue refresh must promote it before any ---
     # --- summary endpoint is read -----------------------------------
     invoice_d = _create_invoice(
-        client, owner_csrf, org_id, customer_d["id"], amount="150.00", issue_date=TODAY_ISO, due_date=YESTERDAY_ISO
+        # Issued and due yesterday: a due date can't precede the issue
+        # date (F-17), so "already overdue" means issued in the past too.
+        client, owner_csrf, org_id, customer_d["id"], amount="150.00", issue_date=YESTERDAY_ISO, due_date=YESTERDAY_ISO
     )
     _issue(client, owner_csrf, org_id, invoice_d["id"])
 
@@ -228,7 +230,7 @@ def test_multiple_invoices_in_different_terminal_states_reconcile_exactly_across
     # --- / monthly_collected via its OWN, independent query - this is
     # --- exactly the pair of endpoints that could silently drift apart
     overview = client.get(
-        f"/api/v1/organizations/{org_id}/analytics/overview?period=custom&period_start={TODAY_ISO}&period_end={TODAY_ISO}",
+        f"/api/v1/organizations/{org_id}/analytics/overview?period=custom&period_start={YESTERDAY_ISO}&period_end={TODAY_ISO}",
         headers={"X-CSRF-Token": owner_csrf},
     ).get_json()["data"]
     assert overview["monthly_invoiced"] == "950.00"

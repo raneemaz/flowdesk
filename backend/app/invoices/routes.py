@@ -16,6 +16,7 @@ from app.invoices.schemas import (
 from app.invoices.service import (
     cancel_invoice,
     create_invoice,
+    financial_summary_public,
     get_financial_summary,
     get_invoice,
     issue_invoice,
@@ -116,14 +117,7 @@ def get_invoices_financial_summary(organization_id):
         "success": True,
         "message": "Financial summary retrieved",
         "data": {
-            "total_invoiced": str(summary["total_invoiced"]),
-            "total_collected": str(summary["total_collected"]),
-            "outstanding_balance": str(summary["outstanding_balance"]),
-            "overdue_invoice_count": summary["overdue_invoice_count"],
-            "period_start": summary["period_start"].isoformat(),
-            "period_end": summary["period_end"].isoformat(),
-            "monthly_revenue_collected": str(summary["monthly_revenue_collected"]),
-            "recent_payments": [payment.to_public_dict() for payment in summary["recent_payments"]],
+            **financial_summary_public(summary),
         },
     }
     return jsonify(body), 200

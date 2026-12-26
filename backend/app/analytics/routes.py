@@ -30,6 +30,7 @@ money columns are left out of the CSV/PDF export."""
 from flask import Blueprint, Response, g, jsonify, request
 from pydantic import ValidationError
 
+from app.invoices.service import financial_summary_public
 from app.analytics.export import (
     build_department_export,
     build_employee_export,
@@ -125,8 +126,22 @@ def get_analytics_overview(organization_id):
             "overdue_tasks": metrics["overdue_tasks"],
             "open_requests": metrics["open_requests"],
             # null for a caller without FINANCIAL_REPORTS_VIEW (Manager).
+            # Both null when more than one currency is involved (F-01);
+            # money_by_currency has the per-currency figures.
             "monthly_invoiced": _money_or_none(metrics["monthly_invoiced"]),
             "monthly_collected": _money_or_none(metrics["monthly_collected"]),
+            "money_by_currency": (
+                None
+                if metrics["money_by_currency"] is None
+                else [
+                    {
+                        "currency": entry["currency"],
+                        "invoiced": str(entry["invoiced"]),
+                        "collected": str(entry["collected"]),
+                    }
+                    for entry in metrics["money_by_currency"]
+                ]
+            ),
         },
     }
     return jsonify(body), 200
@@ -240,16 +255,10 @@ def get_analytics_finance(organization_id):
         "success": True,
         "message": "Financial analytics retrieved",
         "data": {
-            "total_invoiced": str(analytics["total_invoiced"]),
-            "total_collected": str(analytics["total_collected"]),
-            "outstanding_balance": str(analytics["outstanding_balance"]),
-            "overdue_invoice_count": analytics["overdue_invoice_count"],
-            "period_start": analytics["period_start"].isoformat(),
-            "period_end": analytics["period_end"].isoformat(),
-            "monthly_revenue_collected": str(analytics["monthly_revenue_collected"]),
-            "recent_payments": [payment.to_public_dict() for payment in analytics["recent_payments"]],
+            **financial_summary_public(analytics),
             "revenue_by_day": [
-                {"date": row["date"].isoformat(), "amount": str(row["amount"])} for row in analytics["revenue_by_day"]
+                {"date": row["date"].isoformat(), "currency": row["currency"], "amount": str(row["amount"])}
+                for row in analytics["revenue_by_day"]
             ],
             "invoice_distribution": analytics["invoice_distribution"],
         },

@@ -3,6 +3,7 @@ from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import RequestPriority, RequestStatus
 
 
@@ -19,7 +20,7 @@ class CreateCustomerRequestRequest(BaseModel):
 
     customer_id: uuid.UUID
     title: str = Field(min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     category: str | None = Field(default=None, max_length=255)
     priority: RequestPriority | None = None
     due_date: date | None = None
@@ -70,17 +71,18 @@ class UpdateCustomerRequestStatusRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: RequestStatus
-    resolution_notes: str | None = None
+    resolution_notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
 
 
 class CreateRequestCommentRequest(BaseModel):
     """FD-038: body for POST /organizations/{id}/customer-requests/{request_id}/comments.
-    No max_length cap - RequestComment.body is an unbounded Text
-    column (FD-036), same treatment as TaskComment.body."""
+    RequestComment.body is an unbounded Text column (FD-036); the
+    request is capped at FREE_TEXT_MAX_LENGTH (F-13), like
+    TaskComment.body."""
 
     model_config = ConfigDict(extra="forbid")
 
-    body: str = Field(min_length=1)
+    body: str = Field(min_length=1, max_length=FREE_TEXT_MAX_LENGTH)
 
 
 class ListRequestCommentsQuery(BaseModel):

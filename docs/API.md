@@ -50,6 +50,17 @@ HTTP errors (404, 405, etc.) are converted to this same shape
 automatically by the central error handlers — never build an error
 response by hand.
 
+**Size limits** (`app/limits.py`):
+- A request body over **1 MB** gets `413 PAYLOAD_TOO_LARGE`, in this
+  same shape, before any validation runs. The logo upload has its own,
+  larger limit; see its section.
+- Every free-text field (task and request descriptions, comments,
+  resolution notes, customer address and notes, department
+  descriptions, invoice and payment notes, organization address) takes
+  at most **10,000 characters**; longer is `422 VALIDATION_ERROR` naming
+  the field. Rows stored before this limit aren't changed, but must be
+  shortened before they can be saved again.
+
 ## Pagination
 
 Established in FD-007, ahead of any list endpoint that would need it,
@@ -1172,7 +1183,14 @@ itself is necessary follow-up work for a future task, not built now.
 "due_date"?: "...", "notes"?: "...", "payment_terms"?: "...",
 "discount_type"?: "flat"|"percentage", "discount_value"?: "0.00",
 "line_items"?: [{"description": "...", "quantity": "1", "unit_price":
-"10.00", "tax_rate"?: "8.25"}]}`. Always starts `draft` - `status` and
+"10.00", "tax_rate"?: "8.25"}]}`. `currency` must be an ISO 4217 code
+(case-insensitive, stored upper-case; `422 VALIDATION_ERROR` with
+`details.currency` otherwise - see `app/currencies.py` for the list,
+which leaves out metals, fund and test codes). When both dates are set,
+`due_date` must be on or after `issue_date` (`422 VALIDATION_ERROR` with
+`details.due_date`), on create and on PATCH, checked against the
+invoice's dates after the change. The same ISO 4217 rule applies to an
+organization's `currency` (create and settings). Always starts `draft` - `status` and
 `invoice_number` are never accepted. `invoice_number` is
 server-generated, sequential per organization (`INV-0001`, `INV-0002`,
 ...) - see `docs/DATABASE.md`'s invoices section for the generation
@@ -1288,7 +1306,11 @@ The invoice must be **payable** (`sent`/`partially_paid`/`overdue`) -
 excluded by the same set. The payment amount must not exceed the
 invoice's current outstanding balance (`total` minus every payment
 already recorded) - `422 OVERPAYMENT` otherwise. `amount` takes at
-most 2 decimal places (`422 VALIDATION_ERROR` otherwise). On success, the
+most 2 decimal places (`422 VALIDATION_ERROR` otherwise). `payment_date`
+must not be after today in the organization's own timezone - money
+dated in the future hasn't been collected yet (`422 VALIDATION_ERROR`
+with `details.payment_date`). A replay of an already-recorded payment
+(same `idempotency_key`) still returns it. On success, the
 invoice transitions to `paid` (balance reaches `0`) or
 `partially_paid` (balance remains positive) in the **same transaction**
 as the payment insert (NFR-006).
@@ -1348,6 +1370,20 @@ custom ranges) - that belongs to FD-052's Analytics API; this
 endpoint only overrides the one period-scoped metric below.
 
 Response `data`:
+
+**Currencies.** Each invoice has its own currency, and a payment is in
+its invoice's currency. Money is never added across currencies:
+- **`currency_totals`** - one row per currency, the organization's own
+  currency first, then alphabetically:
+  `{"currency", "total_invoiced", "total_collected", "outstanding_balance", "monthly_revenue_collected"}`.
+  Always at least one row (zeros in the organization's currency when
+  nothing is recorded yet).
+- **`currency`** - the one currency every figure is in, or `null` when
+  more than one currency is involved.
+- The four scalar money fields below are that single currency's
+  figures, and **`null` when more than one currency is involved** -
+  read `currency_totals` then.
+
 - **`total_invoiced`** / **`total_collected`** / **`outstanding_balance`**
   - all-time cumulative, not period-scoped (FR-028's own wording
   singles out only "monthly revenue collected" as period-scoped).
@@ -1371,7 +1407,8 @@ Response `data`:
 - **`recent_payments`** - the latest 10 payments across the whole
   organization (not paginated/filterable - a dashboard widget, not a
   payments browser; drill into one invoice's full history via
-  `GET .../invoices/{id}/payments` instead), newest first.
+  `GET .../invoices/{id}/payments` instead), newest first. Each
+  carries its invoice's **`currency`**.
 
 All four money fields are decimal strings, computed purely from
 already-server-computed `Invoice.total`/`Payment.amount` - there is
@@ -1619,7 +1656,10 @@ themselves. **`monthly_invoiced`/`monthly_collected` are `null` unless
 the caller's role holds `FINANCIAL_REPORTS_VIEW`** - so a Manager gets
 every count but no money totals (over a custom all-time range those
 two fields would otherwise equal the organization's total invoiced and
-collected).
+collected). **`money_by_currency`** (`[{"currency", "invoiced",
+"collected"}, ...]`, organization currency first) has the per-currency
+figures, and is `null` under the same rule; `monthly_invoiced`/
+`monthly_collected` are also `null` when it has more than one row.
 
 **`GET /organizations/{organization_id}/analytics/employees`** (FR-031)
 - **`full`** (Owner/Manager) may add `target_membership_id` to scope
@@ -1665,8 +1705,8 @@ Activity log's own `limited` value already needed. Response `data` is
 `overdue_invoice_count`/`monthly_revenue_collected`/`recent_payments`,
 all-time vs. period-scoped exactly as documented in the Financial
 reports section above) merged with two period-scoped fields:
-`revenue_by_day` (`[{"date", "amount"}, ...]`, one entry per day that
-actually had a payment - never zero-filled) and
+`revenue_by_day` (`[{"date", "currency", "amount"}, ...]`, one entry
+per day and currency that actually had a payment - never zero-filled) and
 `invoice_distribution` (`{"draft": N, "sent": N, ...}`, a count of
 this organization's invoices grouped by status, issued within the
 period).

@@ -332,8 +332,10 @@ def test_execute_tool_financial_analytics_never_includes_recent_payments(app):
         assert result["total_collected"] == "100.00"
         # F19: revenue comes bucketed, never as one row per payment day.
         assert "revenue_by_day" not in result
-        assert result["revenue_over_time"]["granularity"] == "day"
-        assert result["revenue_over_time"]["buckets"] == [{"period_start": "2026-01-15", "amount": "100.00"}]
+        series = result["revenue_over_time_by_currency"]["USD"]
+        assert series["granularity"] == "day"
+        assert series["buckets"] == [{"period_start": "2026-01-15", "amount": "100.00"}]
+        assert result["currency_totals"][0]["currency"] == "USD"
 
 
 def test_execute_tool_financial_analytics_buckets_a_very_long_custom_period(app):
@@ -352,8 +354,9 @@ def test_execute_tool_financial_analytics_buckets_a_very_long_custom_period(app)
         )
 
         assert "error" not in result
-        assert result["revenue_over_time"]["granularity"] == "month"
-        assert len(result["revenue_over_time"]["buckets"]) <= 60
+        # No payments: no currency has a series. The bounding itself is
+        # covered by test_ai_service's 3,000-payment-day case.
+        assert result["revenue_over_time_by_currency"] == {}
 
 
 def test_execute_tool_department_analytics_caps_rows_and_clips_names(app):

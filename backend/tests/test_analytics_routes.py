@@ -182,6 +182,7 @@ def test_owner_can_view_overview_analytics(client, app):
         "open_requests",
         "monthly_invoiced",
         "monthly_collected",
+        "money_by_currency",
     }
 
 
@@ -537,3 +538,111 @@ def test_a_non_member_cannot_view_a_foreign_organizations_analytics(client, app)
     )
 
     assert response.status_code == 404
+
+
+# --- F-01: money is grouped by currency ---
+
+
+def _issued_invoice(app, organization_id, owner_email, currency, total, issue_date, paid=None):
+    """An issued invoice (and optionally one payment) written straight to
+    the database, so the test controls currency, dates and totals."""
+    from decimal import Decimal
+
+    from app.models import Customer, Invoice, InvoiceStatus, Payment
+
+    with app.app_context():
+        org_uuid = uuid.UUID(organization_id)
+        owner = (
+            db.session.query(Membership)
+            .join(User, User.id == Membership.user_id)
+            .filter(Membership.organization_id == org_uuid, User.email == owner_email)
+            .one()
+        )
+        customer = Customer(organization_id=org_uuid, name=f"Customer {currency}")
+        db.session.add(customer)
+        db.session.flush()
+        invoice = Invoice(
+            organization_id=org_uuid,
+            customer_id=customer.id,
+            invoice_number=f"INV-{currency}-{uuid.uuid4().hex[:6]}",
+            status=InvoiceStatus.PARTIALLY_PAID if paid else InvoiceStatus.SENT,
+            currency=currency,
+            issue_date=issue_date,
+            total=Decimal(total),
+            subtotal=Decimal(total),
+            created_by=owner.id,
+        )
+        db.session.add(invoice)
+        db.session.flush()
+        if paid:
+            db.session.add(
+                Payment(
+                    organization_id=org_uuid,
+                    invoice_id=invoice.id,
+                    amount=Decimal(paid),
+                    payment_date=issue_date,
+                    method="cash",
+                    idempotency_key=uuid.uuid4().hex,
+                    recorded_by=owner.id,
+                )
+            )
+        db.session.commit()
+
+
+def test_overview_reports_money_per_currency_and_no_mixed_scalar(client, app):
+    csrf_token = _register_and_login(client, "owner-ov-cur@example.com")
+    org = _create_org(client, csrf_token)
+    day = date(2026, 3, 10)
+    _issued_invoice(app, org["id"], "owner-ov-cur@example.com", "EUR", "383.50", day, paid="100.00")
+    _issued_invoice(app, org["id"], "owner-ov-cur@example.com", "USD", "1000.00", day)
+
+    data = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/overview?period=custom&period_start=2026-03-01&period_end=2026-03-31",
+        headers={"X-CSRF-Token": csrf_token},
+    ).get_json()["data"]
+
+    assert data["monthly_invoiced"] is None
+    assert data["monthly_collected"] is None
+    assert data["money_by_currency"] == [
+        {"currency": "USD", "invoiced": "1000.00", "collected": "0.00"},
+        {"currency": "EUR", "invoiced": "383.50", "collected": "100.00"},
+    ]
+
+
+def test_manager_overview_has_no_per_currency_money(client, app):
+    csrf_token = _register_and_login(client, "owner-ov-cur2@example.com")
+    org = _create_org(client, csrf_token)
+    _issued_invoice(app, org["id"], "owner-ov-cur2@example.com", "EUR", "50.00", date(2026, 3, 10))
+    _register_and_login(client, "manager-ov-cur2@example.com", name="Manager")
+    _give_role(app, org["id"], "manager-ov-cur2@example.com", MembershipRole.MANAGER)
+    manager_csrf = _login(client, "manager-ov-cur2@example.com")
+
+    data = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/overview?period=custom&period_start=2026-03-01&period_end=2026-03-31",
+        headers={"X-CSRF-Token": manager_csrf},
+    ).get_json()["data"]
+
+    assert data["money_by_currency"] is None
+
+
+def test_finance_analytics_labels_revenue_by_day_and_totals_with_currency(client, app):
+    csrf_token = _register_and_login(client, "owner-fin-cur@example.com")
+    org = _create_org(client, csrf_token)
+    day = date(2026, 3, 10)
+    _issued_invoice(app, org["id"], "owner-fin-cur@example.com", "EUR", "383.50", day, paid="100.00")
+    _issued_invoice(app, org["id"], "owner-fin-cur@example.com", "USD", "1000.00", day, paid="250.00")
+
+    data = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/finance?period=custom&period_start=2026-03-01&period_end=2026-03-31",
+        headers={"X-CSRF-Token": csrf_token},
+    ).get_json()["data"]
+
+    assert data["total_collected"] is None
+    assert data["revenue_by_day"] == [
+        {"date": "2026-03-10", "currency": "EUR", "amount": "100.00"},
+        {"date": "2026-03-10", "currency": "USD", "amount": "250.00"},
+    ]
+    assert {row["currency"]: row["total_collected"] for row in data["currency_totals"]} == {
+        "USD": "250.00",
+        "EUR": "100.00",
+    }

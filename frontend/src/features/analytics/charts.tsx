@@ -12,6 +12,7 @@ import {
 } from "recharts";
 
 import type { DepartmentAnalyticsPublic, RevenueByDayEntry } from "@/types/analytics";
+import { formatMoney } from "@/lib/money";
 
 // Chart components only - no data fetching here (AnalyticsPage owns
 // that). Money/count values are parsed to numbers purely for plotting;
@@ -24,15 +25,35 @@ export function RevenueByDayChart({ data }: { data: RevenueByDayEntry[] }) {
   if (data.length === 0) {
     return <p className="text-sm text-foreground/70">No payments recorded in this period.</p>;
   }
-  const points = data.map((entry) => ({ date: entry.date, amount: Number(entry.amount) }));
+  // F-01: amounts in different currencies are never plotted on one
+  // line or one axis - one chart per currency.
+  const byCurrency = new Map<string, RevenueByDayEntry[]>();
+  for (const entry of data) {
+    byCurrency.set(entry.currency, [...(byCurrency.get(entry.currency) ?? []), entry]);
+  }
+  const several = byCurrency.size > 1;
+  return (
+    <div className="flex flex-col gap-4">
+      {[...byCurrency.entries()].map(([currency, entries]) => (
+        <div key={currency} className="flex flex-col gap-1">
+          {several && <h4 className="text-xs font-semibold text-foreground/70">{currency}</h4>}
+          <CurrencyRevenueChart currency={currency} entries={entries} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CurrencyRevenueChart({ currency, entries }: { currency: string; entries: RevenueByDayEntry[] }) {
+  const points = entries.map((entry) => ({ date: entry.date, amount: Number(entry.amount) }));
   return (
     <ResponsiveContainer width="100%" height={240}>
       <LineChart data={points} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
         <XAxis dataKey="date" tick={{ fontSize: 12 }} />
         <YAxis tick={{ fontSize: 12 }} />
-        <Tooltip />
-        <Line type="monotone" dataKey="amount" name="Revenue" stroke="var(--color-primary)" strokeWidth={2} dot={false} />
+        <Tooltip formatter={(value) => formatMoney(Number(value), currency)} />
+        <Line type="monotone" dataKey="amount" name={`Revenue (${currency})`} stroke="var(--color-primary)" strokeWidth={2} dot={false} />
       </LineChart>
     </ResponsiveContainer>
   );

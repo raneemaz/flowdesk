@@ -124,6 +124,10 @@ describe("InvoiceListPage", () => {
       period_start: "2026-01-01",
       period_end: "2026-01-31",
       monthly_revenue_collected: "40.00",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "100.00", total_collected: "40.00", outstanding_balance: "60.00", monthly_revenue_collected: "40.00" },
+      ],
       recent_payments: [],
     });
 
@@ -131,8 +135,8 @@ describe("InvoiceListPage", () => {
 
     expect(await screen.findByText("INV-0001")).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getByText("Jane Customer")).toBeInTheDocument();
-    expect(await screen.findByText("100.00")).toBeInTheDocument();
-    expect(screen.getByText("60.00")).toBeInTheDocument();
+    expect(await screen.findByText("$100.00")).toBeInTheDocument();
+    expect(screen.getByText("$60.00")).toBeInTheDocument();
   });
 
   it("does not request the financial summary for a role without FINANCIAL_REPORTS_VIEW", async () => {
@@ -206,5 +210,61 @@ describe("InvoiceListPage", () => {
     renderPage();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden.");
+  });
+
+  it("shows totals per currency and never one figure across currencies (F-01)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customersApi, "listCustomers").mockResolvedValue({
+      customers: [SAMPLE_CUSTOMER],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(invoicesApi, "listInvoices").mockResolvedValue({
+      invoices: [],
+      meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
+    });
+    vi.spyOn(invoicesApi, "getFinancialSummary").mockResolvedValue({
+      currency: null,
+      total_invoiced: null,
+      total_collected: null,
+      outstanding_balance: null,
+      overdue_invoice_count: 0,
+      period_start: "2026-01-01",
+      period_end: "2026-01-31",
+      monthly_revenue_collected: null,
+      currency_totals: [
+        { currency: "USD", total_invoiced: "1000.00", total_collected: "0.00", outstanding_balance: "1000.00", monthly_revenue_collected: "0.00" },
+        { currency: "EUR", total_invoiced: "383.50", total_collected: "100.00", outstanding_balance: "283.50", monthly_revenue_collected: "100.00" },
+      ],
+      recent_payments: [],
+    });
+
+    renderPage();
+
+    const usd = await screen.findByRole("group", { name: "Amounts in USD" });
+    const eur = screen.getByRole("group", { name: "Amounts in EUR" });
+    expect(within(usd).getAllByText("$1,000.00")).toHaveLength(2); // invoiced and outstanding
+    expect(within(eur).getByText("€383.50")).toBeInTheDocument();
+    expect(within(eur).getByText("€283.50")).toBeInTheDocument();
+    expect(screen.queryByText(/1,383\.50/)).not.toBeInTheDocument();
+  });
+
+  it("shows each invoice total with its own currency symbol and separators (F-21)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customersApi, "listCustomers").mockResolvedValue({
+      customers: [SAMPLE_CUSTOMER],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(invoicesApi, "listInvoices").mockResolvedValue({
+      invoices: [
+        { ...SAMPLE_INVOICE, id: "inv-eur", invoice_number: "INV-EUR", currency: "EUR", total: "12345.60" },
+      ],
+      meta: { page: 1, per_page: 20, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(invoicesApi, "getFinancialSummary").mockRejectedValue(new Error("not needed"));
+
+    renderPage();
+
+    const row = (await screen.findByText("INV-EUR")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("€12,345.60")).toBeInTheDocument();
   });
 });

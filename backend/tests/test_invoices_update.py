@@ -1,3 +1,4 @@
+import uuid
 import pytest
 
 from app.extensions import db
@@ -263,3 +264,48 @@ def test_patch_for_a_cross_org_invoice_returns_404(client, app):
     response = _patch_invoice(client, owner_b_csrf, org_b["id"], invoice_a["id"], notes="nope")
 
     assert response.status_code == 404
+
+
+# --- F-17: date order and ISO 4217 currency on edit ---
+
+
+def test_patch_rejects_moving_the_due_date_before_the_existing_issue_date(client, app):
+    csrf_token = _register_and_login(client, "f17e@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_invoice(
+        client, csrf_token, org["id"], customer_id=customer_id, issue_date="2026-03-10", due_date="2026-04-10"
+    ).get_json()["data"]
+
+    response = _patch_invoice(client, csrf_token, org["id"], invoice["id"], due_date="2026-03-01")
+
+    assert response.status_code == 422
+    assert "due_date" in response.get_json()["error"]["details"]
+    with app.app_context():
+        assert str(db.session.get(Invoice, uuid.UUID(invoice["id"])).due_date) == "2026-04-10"
+
+
+def test_patch_rejects_moving_the_issue_date_after_the_existing_due_date(client, app):
+    csrf_token = _register_and_login(client, "f17f@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_invoice(
+        client, csrf_token, org["id"], customer_id=customer_id, issue_date="2026-03-10", due_date="2026-04-10"
+    ).get_json()["data"]
+
+    response = _patch_invoice(client, csrf_token, org["id"], invoice["id"], issue_date="2026-05-01")
+
+    assert response.status_code == 422
+    assert "due_date" in response.get_json()["error"]["details"]
+
+
+def test_patch_rejects_a_currency_that_is_not_an_iso_code(client, app):
+    csrf_token = _register_and_login(client, "f17g@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_invoice(client, csrf_token, org["id"], customer_id=customer_id).get_json()["data"]
+
+    response = _patch_invoice(client, csrf_token, org["id"], invoice["id"], currency="ABC")
+
+    assert response.status_code == 422
+    assert "currency" in response.get_json()["error"]["details"]

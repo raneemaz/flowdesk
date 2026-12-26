@@ -2,6 +2,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import DepartmentStatus
 
 
@@ -13,7 +14,7 @@ class CreateDepartmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     manager_membership_id: uuid.UUID | None = None
 
 
@@ -28,7 +29,7 @@ class UpdateDepartmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     manager_membership_id: uuid.UUID | None = None
     status: DepartmentStatus | None = None
 

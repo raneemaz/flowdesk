@@ -5,7 +5,7 @@
 // to a JS number for anything that gets submitted back to the API;
 // only a non-authoritative display estimate may do that (see
 // features/invoices/calculations.ts).
-import type { PaymentPublic } from "@/types/payment";
+import type { PaymentWithCurrency } from "@/types/payment";
 
 export type InvoiceStatus = "draft" | "sent" | "partially_paid" | "paid" | "overdue" | "cancelled";
 export type DiscountType = "flat" | "percentage";
@@ -42,13 +42,27 @@ export interface InvoicePublic {
   created_at: string;
 }
 
-export interface FinancialSummaryPublic {
+/** One currency's totals. Amounts are never added across currencies (F-01). */
+export interface CurrencyTotals {
+  currency: string;
   total_invoiced: string;
   total_collected: string;
   outstanding_balance: string;
+  monthly_revenue_collected: string;
+}
+
+export interface FinancialSummaryPublic {
+  /** The one currency every figure is in, or null when there are several. */
+  currency: string | null;
+  /** Null when more than one currency is involved: read currency_totals. */
+  total_invoiced: string | null;
+  total_collected: string | null;
+  outstanding_balance: string | null;
   overdue_invoice_count: number;
   period_start: string;
   period_end: string;
-  monthly_revenue_collected: string;
-  recent_payments: PaymentPublic[];
+  monthly_revenue_collected: string | null;
+  /** Always at least one row; the organization's own currency first. */
+  currency_totals: CurrencyTotals[];
+  recent_payments: PaymentWithCurrency[];
 }

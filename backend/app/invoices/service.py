@@ -42,7 +42,16 @@ from sqlalchemy.exc import IntegrityError
 from app.activity.service import log_activity
 from app.errors import APIError
 from app.extensions import db
-from app.models import Customer, CustomerStatus, DiscountType, Invoice, InvoiceLineItem, InvoiceStatus, Payment
+from app.models import (
+    Customer,
+    CustomerStatus,
+    DiscountType,
+    Invoice,
+    InvoiceLineItem,
+    InvoiceStatus,
+    Organization,
+    Payment,
+)
 
 _CENT = Decimal("0.01")
 # The largest value a money column (Numeric(12, 2)) can hold. A line
@@ -185,6 +194,18 @@ def build_line_item(
 # ---------------------------------------------------------------------------
 
 
+def _ensure_due_date_not_before_issue_date(issue_date: date | None, due_date: date | None) -> None:
+    # F-17: checked on the invoice's state after the change, so a PATCH
+    # that moves only one of the two dates is caught too.
+    if issue_date is not None and due_date is not None and due_date < issue_date:
+        raise APIError(
+            "Validation failed",
+            status_code=422,
+            code="VALIDATION_ERROR",
+            details={"due_date": "must be on or after the issue date"},
+        )
+
+
 def _set_currency(invoice: Invoice, currency: str) -> None:
     # Invoice.currency's own @validates (FD-042 addition) normalizes
     # case and checks length - converted to a 422 here rather than
@@ -275,6 +296,7 @@ def create_invoice(
     least one. `created_by` is always the caller's own membership,
     never accepted from the request body."""
     _validate_customer(organization_id, customer_id)
+    _ensure_due_date_not_before_issue_date(issue_date, due_date)
 
     last_error = None
     for attempt in range(_MAX_INVOICE_NUMBER_ATTEMPTS):
@@ -465,6 +487,7 @@ def update_invoice(organization_id: uuid.UUID, invoice_id: uuid.UUID, fields: di
             setattr(invoice, field, fields[field])
 
     try:
+        _ensure_due_date_not_before_issue_date(invoice.issue_date, invoice.due_date)
         # Building line items can refuse an amount too large to store
         # (AMOUNT_TOO_LARGE); roll back either way.
         if "line_items" in fields:
@@ -586,6 +609,42 @@ def _sum_decimal(query) -> Decimal:
     return result if result is not None else Decimal("0.00")
 
 
+_ZERO = Decimal("0.00")
+
+
+def _payments_by_currency_query(organization_id: uuid.UUID):
+    """`(currency, sum(amount))` per currency for this organization's
+    payments, each in its invoice's currency. Callers add filters."""
+    return (
+        db.session.query(Invoice.currency, func.sum(Payment.amount))
+        .join(
+            Invoice,
+            (Invoice.id == Payment.invoice_id) & (Invoice.organization_id == Payment.organization_id),
+        )
+        .filter(Payment.organization_id == organization_id)
+        .group_by(Invoice.currency)
+    )
+
+
+def _sum_by_currency(query) -> dict[str, Decimal]:
+    return {currency: total for currency, total in query.all() if total is not None}
+
+
+def organization_currency(organization_id: uuid.UUID) -> str:
+    return db.session.query(Organization.currency).filter(Organization.id == organization_id).scalar() or "USD"
+
+
+def ordered_currencies(organization_id: uuid.UUID, *totals: dict[str, Decimal]) -> list[str]:
+    """Every currency that appears in any of `totals`, the organization's
+    own currency first and the rest alphabetically. An organization with
+    no money recorded yet gets just its own currency, so callers always
+    have one row to show (as zeros)."""
+    own = organization_currency(organization_id)
+    seen = set().union(*totals)
+    others = sorted(seen - {own})
+    return [own, *others] if own in seen or not seen else others
+
+
 def _current_month_bounds(organization_timezone: str, *, now: datetime | None = None) -> tuple[date, date]:
     today = _today_in_timezone(organization_timezone, now=now)
     period_start = today.replace(day=1)
@@ -616,38 +675,41 @@ def get_financial_summary(
     if period_start is None and period_end is None:
         period_start, period_end = _current_month_bounds(organization_timezone, now=now)
 
-    total_invoiced = _sum_decimal(
-        db.session.query(func.sum(Invoice.total)).filter(
-            Invoice.organization_id == organization_id, Invoice.status.in_(_EVER_INVOICED_STATUSES)
+    # F-01: invoices carry their own currency, so every money total is
+    # grouped by currency and never added across currencies. A payment
+    # has no currency of its own; it is in its invoice's currency.
+    invoiced = _sum_by_currency(
+        db.session.query(Invoice.currency, func.sum(Invoice.total))
+        .filter(Invoice.organization_id == organization_id, Invoice.status.in_(_EVER_INVOICED_STATUSES))
+        .group_by(Invoice.currency)
+    )
+    collected = _sum_by_currency(_payments_by_currency_query(organization_id))
+    collected_in_period = _sum_by_currency(
+        _payments_by_currency_query(organization_id).filter(
+            Payment.payment_date >= period_start,
+            Payment.payment_date <= period_end,
         )
     )
-    total_collected = _sum_decimal(
-        db.session.query(func.sum(Payment.amount)).filter(Payment.organization_id == organization_id)
-    )
-    # Always correct, not just approximately so: every Payment in this
-    # organization was necessarily recorded against an invoice that
-    # was, at the time, in a payable status (app.payments.service's
-    # own _PAYABLE_STATUSES - sent/partially_paid/overdue), and every
-    # one of those statuses - plus the paid status a full payment
-    # advances it to - is already in _EVER_INVOICED_STATUSES above. So
-    # total_collected is always a subset of total_invoiced's own
-    # underlying invoices, and this subtraction is exact, never an
-    # approximation that could drift from summing each invoice's own
-    # (total - amount_paid) individually.
-    outstanding_balance = total_invoiced - total_collected
+    # Per currency, outstanding = invoiced - collected is exact: every
+    # payment was recorded against an invoice in a payable status, and
+    # all of those (plus paid) are in _EVER_INVOICED_STATUSES, so each
+    # currency's collected total is a subset of its invoiced total.
+    currency_totals = [
+        {
+            "currency": code,
+            "total_invoiced": invoiced.get(code, _ZERO),
+            "total_collected": collected.get(code, _ZERO),
+            "outstanding_balance": invoiced.get(code, _ZERO) - collected.get(code, _ZERO),
+            "monthly_revenue_collected": collected_in_period.get(code, _ZERO),
+        }
+        for code in ordered_currencies(organization_id, invoiced, collected, collected_in_period)
+    ]
+    single = currency_totals[0] if len(currency_totals) == 1 else None
 
     overdue_invoice_count = (
         db.session.query(func.count(Invoice.id))
         .filter(Invoice.organization_id == organization_id, Invoice.status == InvoiceStatus.OVERDUE)
         .scalar()
-    )
-
-    monthly_revenue_collected = _sum_decimal(
-        db.session.query(func.sum(Payment.amount)).filter(
-            Payment.organization_id == organization_id,
-            Payment.payment_date >= period_start,
-            Payment.payment_date <= period_end,
-        )
     )
 
     recent_payments = (
@@ -658,15 +720,52 @@ def get_financial_summary(
         .all()
     )
 
+    # The scalar totals are kept for clients that read them, but only
+    # when one currency is involved; with several they are None rather
+    # than a sum of unlike amounts.
     return {
-        "total_invoiced": total_invoiced,
-        "total_collected": total_collected,
-        "outstanding_balance": outstanding_balance,
+        "currency": single["currency"] if single else None,
+        "total_invoiced": single["total_invoiced"] if single else None,
+        "total_collected": single["total_collected"] if single else None,
+        "outstanding_balance": single["outstanding_balance"] if single else None,
         "overdue_invoice_count": overdue_invoice_count,
         "period_start": period_start,
         "period_end": period_end,
-        "monthly_revenue_collected": monthly_revenue_collected,
+        "monthly_revenue_collected": single["monthly_revenue_collected"] if single else None,
+        "currency_totals": currency_totals,
         "recent_payments": recent_payments,
+    }
+
+
+def _money_str(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def payment_with_currency_public(payment: Payment) -> dict:
+    """A payment's public dict plus its invoice's currency (F-01), so a
+    list of payments across invoices can be labelled."""
+    return {**payment.to_public_dict(), "currency": payment.invoice.currency}
+
+
+def financial_summary_public(summary: dict) -> dict:
+    """JSON shape of `get_financial_summary`'s result, shared by the
+    invoices summary route and the finance analytics route. Scalar money
+    fields are null when more than one currency is involved; read
+    `currency_totals` for the per-currency figures."""
+    return {
+        "currency": summary["currency"],
+        "total_invoiced": _money_str(summary["total_invoiced"]),
+        "total_collected": _money_str(summary["total_collected"]),
+        "outstanding_balance": _money_str(summary["outstanding_balance"]),
+        "overdue_invoice_count": summary["overdue_invoice_count"],
+        "period_start": summary["period_start"].isoformat(),
+        "period_end": summary["period_end"].isoformat(),
+        "monthly_revenue_collected": _money_str(summary["monthly_revenue_collected"]),
+        "currency_totals": [
+            {key: (value if key == "currency" else str(value)) for key, value in row.items()}
+            for row in summary["currency_totals"]
+        ],
+        "recent_payments": [payment_with_currency_public(payment) for payment in summary["recent_payments"]],
     }
 
 

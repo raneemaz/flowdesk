@@ -161,6 +161,7 @@ describe("HomePage", () => {
       open_requests: 0,
       monthly_invoiced: "0",
       monthly_collected: "0",
+      money_by_currency: [{ currency: "USD", invoiced: "0", collected: "0" }],
     });
     vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
 

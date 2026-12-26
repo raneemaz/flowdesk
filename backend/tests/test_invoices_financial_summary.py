@@ -67,10 +67,10 @@ def _make_customer(app, organization_id, name="Jane Customer", status=CustomerSt
         return str(customer.id)
 
 
-def _create_invoice(client, csrf_token, org_id, customer_id, unit_price="100.00", due_date=None):
+def _create_invoice(client, csrf_token, org_id, customer_id, unit_price="100.00", due_date=None, currency="USD"):
     body = {
         "customer_id": customer_id,
-        "currency": "USD",
+        "currency": currency,
         "line_items": [{"description": "Widget", "quantity": "1", "unit_price": unit_price}],
     }
     if due_date is not None:
@@ -325,3 +325,96 @@ def test_roles_without_financial_reports_view_cannot_see_the_summary(client, app
     response = _get_summary(client, org["id"])
 
     assert response.status_code == 403
+
+
+# --- F-01: totals are grouped by currency, never added across currencies ---
+
+
+def _mixed_currency_org(client, app, email):
+    """The audit's reproduction: 383.50 EUR and 1,000.00 USD issued in
+    one organization, with 100.00 EUR collected."""
+    csrf_token = _register_and_login(client, email)
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    eur = _create_invoice(client, csrf_token, org["id"], customer_id, unit_price="383.50", currency="EUR")
+    usd = _create_invoice(client, csrf_token, org["id"], customer_id, unit_price="1000.00", currency="USD")
+    _issue(client, csrf_token, org["id"], eur["id"])
+    _issue(client, csrf_token, org["id"], usd["id"])
+    _record_payment(client, csrf_token, org["id"], eur["id"], "100.00", _today_utc().isoformat(), "eur-1")
+    return org
+
+
+def test_mixed_currencies_are_never_summed_into_one_figure(client, app):
+    org = _mixed_currency_org(client, app, "mixed1@example.com")
+
+    body = _get_summary(client, org["id"]).get_json()["data"]
+
+    assert body["currency"] is None
+    assert body["total_invoiced"] is None
+    assert body["total_collected"] is None
+    assert body["outstanding_balance"] is None
+    assert body["monthly_revenue_collected"] is None
+
+
+def test_mixed_currency_totals_are_reported_per_currency_with_the_org_currency_first(client, app):
+    org = _mixed_currency_org(client, app, "mixed2@example.com")  # organization currency defaults to USD
+
+    body = _get_summary(client, org["id"]).get_json()["data"]
+
+    assert body["currency_totals"] == [
+        {
+            "currency": "USD",
+            "total_invoiced": "1000.00",
+            "total_collected": "0.00",
+            "outstanding_balance": "1000.00",
+            "monthly_revenue_collected": "0.00",
+        },
+        {
+            "currency": "EUR",
+            "total_invoiced": "383.50",
+            "total_collected": "100.00",
+            "outstanding_balance": "283.50",
+            "monthly_revenue_collected": "100.00",
+        },
+    ]
+
+
+def test_single_currency_keeps_the_scalar_totals_and_labels_them(client, app):
+    csrf_token = _register_and_login(client, "single@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_invoice(client, csrf_token, org["id"], customer_id, unit_price="80.00", currency="EUR")
+    _issue(client, csrf_token, org["id"], invoice["id"])
+
+    body = _get_summary(client, org["id"]).get_json()["data"]
+
+    assert body["currency"] == "EUR"
+    assert body["total_invoiced"] == "80.00"
+    assert [row["currency"] for row in body["currency_totals"]] == ["EUR"]
+
+
+def test_an_organization_with_no_invoices_reports_zero_in_its_own_currency(client, app):
+    csrf_token = _register_and_login(client, "empty@example.com")
+    org = _create_org(client, csrf_token)
+
+    body = _get_summary(client, org["id"]).get_json()["data"]
+
+    assert body["currency"] == "USD"
+    assert body["total_invoiced"] == "0.00"
+    assert body["currency_totals"] == [
+        {
+            "currency": "USD",
+            "total_invoiced": "0.00",
+            "total_collected": "0.00",
+            "outstanding_balance": "0.00",
+            "monthly_revenue_collected": "0.00",
+        }
+    ]
+
+
+def test_recent_payments_carry_their_invoice_currency(client, app):
+    org = _mixed_currency_org(client, app, "mixed3@example.com")
+
+    body = _get_summary(client, org["id"]).get_json()["data"]
+
+    assert [(p["amount"], p["currency"]) for p in body["recent_payments"]] == [("100.00", "EUR")]

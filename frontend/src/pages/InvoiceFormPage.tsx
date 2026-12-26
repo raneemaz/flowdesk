@@ -58,7 +58,8 @@ export function InvoiceFormPage() {
     resolver: zodResolver(invoiceFormSchema),
     defaultValues: {
       customer_id: "",
-      currency: "USD",
+      // F-01: new invoices start in the organization's own currency.
+      currency: activeMembership?.organization.currency ?? "USD",
       issue_date: "",
       due_date: "",
       notes: "",
@@ -106,6 +107,16 @@ export function InvoiceFormPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEditing, existingInvoice, existingLineItems]);
 
+  // F-01: a new invoice starts in the organization's own currency. The
+  // organization can finish loading after the form mounts, so apply it
+  // then too - unless the user has already typed a currency.
+  const organizationCurrency = activeMembership?.organization.currency;
+  useEffect(() => {
+    if (isEditing || !organizationCurrency || form.getFieldState("currency").isDirty) return;
+    form.setValue("currency", organizationCurrency);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditing, organizationCurrency]);
+
   // A live, non-authoritative PREVIEW only (features/invoices/calculations.ts's
   // own docstring) - the real totals are whatever
   // app.invoices.service.recalculate_invoice returns after this form
@@ -150,6 +161,18 @@ export function InvoiceFormPage() {
       }
       navigate(`/invoices/${invoice.id}`);
     } catch (error) {
+      // F-17: a field the server refused is shown next to that field.
+      const fieldMessages: Partial<Record<"currency" | "due_date", string>> = {
+        currency: "Use an ISO currency code, such as USD or EUR.",
+        due_date: "The due date can't be before the issue date.",
+      };
+      if (error instanceof ApiError) {
+        const refused = (Object.keys(fieldMessages) as ("currency" | "due_date")[]).filter((field) => error.details[field]);
+        if (refused.length > 0) {
+          refused.forEach((field) => form.setError(field, { message: fieldMessages[field] }));
+          return;
+        }
+      }
       setSubmitError(error instanceof ApiError ? error.message : "Something went wrong. Please try again.");
     }
   };
@@ -213,7 +236,14 @@ export function InvoiceFormPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="due_date">Due date (optional)</Label>
-                <Input id="due_date" type="date" {...register("due_date")} />
+                <Input
+                  id="due_date"
+                  type="date"
+                  min={watch("issue_date") || undefined}
+                  aria-invalid={errors.due_date ? "true" : "false"}
+                  {...register("due_date")}
+                />
+                {errors.due_date && <p className="text-sm text-destructive">{errors.due_date.message}</p>}
               </div>
               <div className="flex min-w-[180px] flex-1 flex-col gap-1.5">
                 <Label htmlFor="payment_terms">Payment terms (optional)</Label>

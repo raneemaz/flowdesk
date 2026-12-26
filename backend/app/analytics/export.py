@@ -188,10 +188,20 @@ def build_overview_export(metrics: dict, organization_name: str, fmt: str):
         metrics["overdue_tasks"],
         metrics["open_requests"],
     ]
-    if metrics["monthly_invoiced"] is not None and metrics["monthly_collected"] is not None:
-        headers += ["Monthly invoiced", "Monthly collected"]
-        row += [_money(metrics["monthly_invoiced"]), _money(metrics["monthly_collected"])]
     sections = [("Overview", headers, [row])]
+    # F-01: money in its own section, one row per currency, never summed
+    # across currencies. Absent for a caller without finance access.
+    if metrics.get("money_by_currency") is not None:
+        sections.append(
+            (
+                "Invoiced and collected by currency",
+                ["Currency", "Invoiced", "Collected"],
+                [
+                    [entry["currency"], _money(entry["invoiced"]), _money(entry["collected"])]
+                    for entry in metrics["money_by_currency"]
+                ],
+            )
+        )
     return _build("Overview Report", organization_name, metrics["period_start"], metrics["period_end"], sections, fmt)
 
 
@@ -251,35 +261,49 @@ def build_finance_export(analytics: dict, organization_name: str, fmt: str):
     (`revenue_by_day`/`invoice_distribution`), then the fixed-size
     `recent_payments` list (FD-044's own "a dashboard widget, not a
     payments browser" - unchanged here)."""
+    # F-01: one summary row per currency; amounts are never added
+    # across currencies.
     summary_headers = [
+        "Currency",
         "Total invoiced",
         "Total collected",
         "Outstanding balance",
-        "Overdue invoices",
         "Monthly revenue collected",
     ]
-    summary_row = [
-        _money(analytics["total_invoiced"]),
-        _money(analytics["total_collected"]),
-        _money(analytics["outstanding_balance"]),
-        analytics["overdue_invoice_count"],
-        _money(analytics["monthly_revenue_collected"]),
+    summary_rows = [
+        [
+            row["currency"],
+            _money(row["total_invoiced"]),
+            _money(row["total_collected"]),
+            _money(row["outstanding_balance"]),
+            _money(row["monthly_revenue_collected"]),
+        ]
+        for row in analytics["currency_totals"]
     ]
 
-    revenue_headers = ["Date", "Amount"]
-    revenue_rows = [[row["date"].isoformat(), _money(row["amount"])] for row in analytics["revenue_by_day"]]
+    revenue_headers = ["Date", "Currency", "Amount"]
+    revenue_rows = [
+        [row["date"].isoformat(), row["currency"], _money(row["amount"])] for row in analytics["revenue_by_day"]
+    ]
 
     distribution_headers = ["Invoice status", "Invoice count"]
     distribution_rows = [[status, count] for status, count in analytics["invoice_distribution"].items()]
 
-    payments_headers = ["Payment date", "Amount", "Method", "Reference"]
+    payments_headers = ["Payment date", "Currency", "Amount", "Method", "Reference"]
     payments_rows = [
-        [payment.payment_date.isoformat(), _money(payment.amount), payment.method, payment.reference or ""]
+        [
+            payment.payment_date.isoformat(),
+            payment.invoice.currency,
+            _money(payment.amount),
+            payment.method,
+            payment.reference or "",
+        ]
         for payment in analytics["recent_payments"]
     ]
 
     sections = [
-        ("Financial summary", summary_headers, [summary_row]),
+        ("Financial summary", summary_headers, summary_rows),
+        ("Overdue invoices", ["Overdue invoices"], [[analytics["overdue_invoice_count"]]]),
         ("Revenue by day", revenue_headers, revenue_rows),
         ("Invoice distribution", distribution_headers, distribution_rows),
         ("Recent payments", payments_headers, payments_rows),

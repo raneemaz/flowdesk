@@ -21,6 +21,10 @@ function mockSummaryWidgetCalls() {
     period_start: "2026-01-01",
     period_end: "2026-01-31",
     monthly_revenue_collected: "0",
+    currency: "USD",
+    currency_totals: [
+      { currency: "USD", total_invoiced: "0", total_collected: "0", outstanding_balance: "0", monthly_revenue_collected: "0" },
+    ],
     recent_payments: [],
     revenue_by_day: [],
     invoice_distribution: {},
@@ -57,6 +61,7 @@ describe("OwnerDashboard", () => {
       open_requests: 3,
       monthly_invoiced: "5000.00",
       monthly_collected: "4200.00",
+      money_by_currency: [{ currency: "USD", invoiced: "5000.00", collected: "4200.00" }],
     });
     vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([
       {
@@ -74,8 +79,8 @@ describe("OwnerDashboard", () => {
 
     await waitFor(() => expect(screen.getByText("5")).toBeInTheDocument());
     expect(screen.getByText("12")).toBeInTheDocument();
-    expect(screen.getByText("5000.00")).toBeInTheDocument();
-    expect(screen.getByText("4200.00")).toBeInTheDocument();
+    expect(screen.getByText("$5,000.00")).toBeInTheDocument();
+    expect(screen.getByText("$4,200.00")).toBeInTheDocument();
     expect(await screen.findByText("Alice")).toBeInTheDocument();
     expect(screen.getByText("3/4 completed · 1 overdue")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View full analytics →" })).toHaveAttribute("href", "/analytics");

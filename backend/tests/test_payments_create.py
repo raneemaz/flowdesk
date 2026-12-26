@@ -385,3 +385,86 @@ def test_for_a_cross_org_invoice_returns_404(client, app):
     response = _record_payment(client, owner_b_csrf, org_b["id"], invoice_a["id"], amount="10.00")
 
     assert response.status_code == 404
+
+
+# --- F-11: a payment can't be dated after today in the organization's timezone ---
+
+
+def _set_timezone(app, organization_id, tz_name):
+    import uuid
+
+    from app.models import Organization
+
+    with app.app_context():
+        org = db.session.get(Organization, uuid.UUID(organization_id))
+        org.timezone = tz_name
+        db.session.commit()
+
+
+def _org_today(tz_name):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(timezone.utc).astimezone(ZoneInfo(tz_name)).date()
+
+
+def test_a_payment_dated_tomorrow_is_rejected_and_not_counted(client, app):
+    from datetime import timedelta
+
+    csrf_token = _register_and_login(client, "future1@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_and_issue_invoice(client, csrf_token, org["id"], customer_id)
+    tomorrow = (_org_today("UTC") + timedelta(days=1)).isoformat()
+
+    response = _record_payment(client, csrf_token, org["id"], invoice["id"], amount="20.00", payment_date=tomorrow)
+
+    assert response.status_code == 422
+    body = response.get_json()["error"]
+    assert body["code"] == "VALIDATION_ERROR"
+    assert "payment_date" in body["details"]
+    with app.app_context():
+        assert db.session.query(Payment).count() == 0
+
+
+def test_a_payment_dated_today_in_the_organization_timezone_is_accepted(client, app):
+    # Pacific/Kiritimati is UTC+14: its "today" is often the UTC
+    # tomorrow, so this checks the organization's date is used, not UTC's.
+    csrf_token = _register_and_login(client, "future2@example.com")
+    org = _create_org(client, csrf_token)
+    _set_timezone(app, org["id"], "Pacific/Kiritimati")
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_and_issue_invoice(client, csrf_token, org["id"], customer_id)
+
+    response = _record_payment(
+        client, csrf_token, org["id"], invoice["id"], amount="20.00", payment_date=_org_today("Pacific/Kiritimati").isoformat()
+    )
+
+    assert response.status_code == 201
+
+
+def test_a_payment_dated_tomorrow_in_the_organization_timezone_is_rejected(client, app):
+    # Pacific/Pago_Pago is UTC-11: the UTC date is often its tomorrow.
+    from datetime import timedelta
+
+    csrf_token = _register_and_login(client, "future3@example.com")
+    org = _create_org(client, csrf_token)
+    _set_timezone(app, org["id"], "Pacific/Pago_Pago")
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_and_issue_invoice(client, csrf_token, org["id"], customer_id)
+    org_tomorrow = (_org_today("Pacific/Pago_Pago") + timedelta(days=1)).isoformat()
+
+    response = _record_payment(client, csrf_token, org["id"], invoice["id"], amount="20.00", payment_date=org_tomorrow)
+
+    assert response.status_code == 422
+
+
+def test_a_payment_dated_in_the_past_is_still_accepted(client, app):
+    csrf_token = _register_and_login(client, "future4@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_and_issue_invoice(client, csrf_token, org["id"], customer_id)
+
+    response = _record_payment(client, csrf_token, org["id"], invoice["id"], amount="20.00", payment_date="2020-02-29")
+
+    assert response.status_code == 201

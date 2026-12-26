@@ -9,6 +9,20 @@ import { canViewDepartmentAnalytics, canViewFinancialAnalytics, canViewOverviewA
 import { Loading, QueryError, Section, StatCard } from "@/features/analytics/widgets";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import type { PeriodFilter } from "@/api/analytics";
+import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
+import type { MoneyByCurrency } from "@/types/analytics";
+import type { CurrencyTotals } from "@/types/invoice";
+
+const OVERVIEW_MONEY_ITEMS = [
+  { label: "Invoiced", value: (row: MoneyByCurrency) => row.invoiced },
+  { label: "Collected", value: (row: MoneyByCurrency) => row.collected },
+];
+
+const FINANCE_ITEMS = [
+  { label: "Invoiced", value: (row: CurrencyTotals) => row.total_invoiced },
+  { label: "Collected", value: (row: CurrencyTotals) => row.total_collected },
+  { label: "Outstanding", value: (row: CurrencyTotals) => row.outstanding_balance },
+];
 
 const DEFAULT_PERIOD: PeriodValue = { period: "current_month", periodStart: "", periodEnd: "" };
 
@@ -88,12 +102,17 @@ export function AnalyticsPage() {
               <StatCard label="Open requests" value={String(overviewQuery.data.open_requests)} />
               {/* Money totals only for roles with financial-report access;
                   the backend sends null to everyone else (e.g. Manager). */}
-              {canSeeFinance && overviewQuery.data.monthly_invoiced !== null && (
-                <StatCard label="Invoiced" value={overviewQuery.data.monthly_invoiced} />
-              )}
-              {canSeeFinance && overviewQuery.data.monthly_collected !== null && (
-                <StatCard label="Collected" value={overviewQuery.data.monthly_collected} />
-              )}
+            </div>
+          )}
+          {/* F-01: one Invoiced/Collected pair per currency. */}
+          {canSeeFinance && overviewQuery.data?.money_by_currency && (
+            <div className="mt-3">
+              <PerCurrencyStats
+                rows={overviewQuery.data.money_by_currency}
+                items={OVERVIEW_MONEY_ITEMS}
+                gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-4"
+                renderStat={(label, value, key) => <StatCard key={key} label={label} value={value} />}
+              />
             </div>
           )}
         </Section>
@@ -153,12 +172,17 @@ export function AnalyticsPage() {
           {financeQuery.isError && <QueryError error={financeQuery.error} />}
           {financeQuery.data && (
             <div className="flex flex-col gap-4">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <StatCard label="Invoiced" value={financeQuery.data.total_invoiced} />
-                <StatCard label="Collected" value={financeQuery.data.total_collected} />
-                <StatCard label="Outstanding" value={financeQuery.data.outstanding_balance} />
-                <StatCard label="Overdue invoices" value={String(financeQuery.data.overdue_invoice_count)} />
-              </div>
+              <PerCurrencyStats
+                rows={financeQuery.data.currency_totals}
+                items={FINANCE_ITEMS}
+                gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-4"
+                renderStat={(label, value, key) => <StatCard key={key} label={label} value={value} />}
+                extra={
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <StatCard label="Overdue invoices" value={String(financeQuery.data.overdue_invoice_count)} />
+                  </div>
+                }
+              />
               <div className="rounded-md border border-border bg-card p-4">
                 <h3 className="mb-2 text-sm font-medium text-foreground/70">Revenue over time</h3>
                 <RevenueByDayChart data={financeQuery.data.revenue_by_day} />

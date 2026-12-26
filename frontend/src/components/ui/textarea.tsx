@@ -2,8 +2,11 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
+// F-13: the server refuses free text longer than this (app/limits.py).
+export const FREE_TEXT_MAX_LENGTH = 10_000;
+
 export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  ({ className, ...props }, ref) => {
+  ({ className, maxLength = FREE_TEXT_MAX_LENGTH, ...props }, ref) => {
     return (
       <textarea
         className={cn(
@@ -15,6 +18,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
           className,
         )}
         ref={ref}
+        maxLength={maxLength}
         {...props}
       />
     );

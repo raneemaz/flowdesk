@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import TaskPriority, TaskStatus
 
 
@@ -24,7 +25,7 @@ class CreateTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     priority: TaskPriority | None = None
     department_id: uuid.UUID | None = None
     start_date: date | None = None
@@ -119,7 +120,7 @@ class UpdateTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     priority: TaskPriority | None = None
     department_id: uuid.UUID | None = None
     start_date: date | None = None
@@ -151,15 +152,14 @@ class UpdateTaskRequest(BaseModel):
 
 class CreateTaskCommentRequest(BaseModel):
     """FD-030: body for POST /organizations/{id}/tasks/{task_id}/comments.
-    No max_length cap - TaskComment.body is an unbounded Text column
-    (FD-025), same treatment as Department.description elsewhere in
-    this project; min_length=1 only catches the empty-string case
-    before it reaches TaskComment.body's own @validates (which also
-    rejects whitespace-only)."""
+    TaskComment.body is an unbounded Text column (FD-025); the request
+    is capped at FREE_TEXT_MAX_LENGTH (F-13). min_length=1 catches the
+    empty-string case before TaskComment.body's own @validates (which
+    also rejects whitespace-only)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    body: str = Field(min_length=1)
+    body: str = Field(min_length=1, max_length=FREE_TEXT_MAX_LENGTH)
 
 
 class ListTaskCommentsQuery(BaseModel):

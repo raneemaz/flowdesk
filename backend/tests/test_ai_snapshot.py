@@ -201,6 +201,7 @@ def test_snapshot_aggregates_overview_employees_departments_and_finance(app):
     assert payment_row == {
         "payment_date": "2026-01-12",
         "amount": "200.00",
+        "currency": "USD",
         "method": "bank_transfer",
         "reference": "REF-1",
     }
@@ -217,7 +218,7 @@ def test_snapshot_never_includes_internal_payment_bookkeeping_fields(app):
         snapshot = build_weekly_metrics_snapshot(org.id, org.timezone, period_start=PERIOD_START, period_end=PERIOD_END)
 
     payment_row = snapshot["finance"]["recent_payments"][0]
-    assert set(payment_row) == {"payment_date", "amount", "method", "reference"}
+    assert set(payment_row) == {"payment_date", "amount", "currency", "method", "reference"}
     assert "id" not in payment_row
     assert "idempotency_key" not in payment_row
     assert "recorded_by" not in payment_row
@@ -264,3 +265,26 @@ def test_split_finance_snapshot_keeps_every_money_figure_out_of_the_operational_
     # The input is not modified.
     assert snapshot["overview"]["monthly_invoiced"] == "100.00"
     assert "finance" in snapshot
+
+
+def test_split_finance_snapshot_also_withholds_the_per_currency_money():
+    """F-01 added overview.money_by_currency; it is a money figure, so a
+    Manager-visible operational half must never carry it."""
+    snapshot = {
+        "overview": {
+            "employee_count": 2,
+            "monthly_invoiced": None,
+            "monthly_collected": None,
+            "money_by_currency": [
+                {"currency": "EUR", "invoiced": "383.50", "collected": "100.00"},
+                {"currency": "USD", "invoiced": "1000.00", "collected": "0.00"},
+            ],
+        },
+        "finance": {"currency_totals": []},
+    }
+
+    operational, finance = split_finance_snapshot(snapshot)
+
+    assert "money_by_currency" not in operational["overview"]
+    assert "383.50" not in json.dumps(operational)
+    assert finance["overview_money"]["money_by_currency"][0]["currency"] == "EUR"

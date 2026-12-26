@@ -101,7 +101,7 @@ from app.authz.permissions import PermissionScope
 from app.authz.service import can_view_financial_reports
 from app.errors import APIError
 from app.extensions import db
-from app.invoices.service import get_financial_summary
+from app.invoices.service import get_financial_summary, ordered_currencies
 from app.models import (
     CustomerRequest,
     Department,
@@ -328,19 +328,42 @@ def get_overview_metrics(
 
     monthly_invoiced = None
     monthly_collected = None
+    money_by_currency = None
     if include_finance:
-        monthly_invoiced = _sum_decimal(
-            db.session.query(func.sum(Invoice.total)).filter(
+        # F-01: grouped by currency, never summed across currencies. The
+        # scalar fields stay for single-currency organizations and are
+        # None when more than one currency is involved.
+        invoiced_rows = dict(
+            db.session.query(Invoice.currency, func.sum(Invoice.total))
+            .filter(
                 Invoice.organization_id == organization_id,
                 Invoice.status.in_(_EVER_INVOICED_STATUSES),
                 Invoice.issue_date.isnot(None),
                 Invoice.issue_date >= period_start,
                 Invoice.issue_date <= period_end,
             )
+            .group_by(Invoice.currency)
+            .all()
         )
-        monthly_collected = get_financial_summary(
+        summary = get_financial_summary(
             organization_id, organization_timezone, period_start=period_start, period_end=period_end, now=now
-        )["monthly_revenue_collected"]
+        )
+        collected_rows = {
+            row["currency"]: row["monthly_revenue_collected"]
+            for row in summary["currency_totals"]
+            if row["monthly_revenue_collected"] != Decimal("0.00")
+        }
+        money_by_currency = [
+            {
+                "currency": code,
+                "invoiced": invoiced_rows.get(code) or Decimal("0.00"),
+                "collected": collected_rows.get(code, Decimal("0.00")),
+            }
+            for code in ordered_currencies(organization_id, invoiced_rows, collected_rows)
+        ]
+        if len(money_by_currency) == 1:
+            monthly_invoiced = money_by_currency[0]["invoiced"]
+            monthly_collected = money_by_currency[0]["collected"]
 
     return {
         "period_start": period_start,
@@ -352,6 +375,7 @@ def get_overview_metrics(
         "open_requests": open_requests,
         "monthly_invoiced": monthly_invoiced,
         "monthly_collected": monthly_collected,
+        "money_by_currency": money_by_currency,
     }
 
 
@@ -626,18 +650,26 @@ def get_financial_analytics(
         organization_id, organization_timezone, period_start=period_start, period_end=period_end, now=now
     )
 
+    # F-01: one row per (day, currency); a payment is in its invoice's currency.
     revenue_rows = (
-        db.session.query(Payment.payment_date, func.sum(Payment.amount))
+        db.session.query(Payment.payment_date, Invoice.currency, func.sum(Payment.amount))
+        .join(
+            Invoice,
+            (Invoice.id == Payment.invoice_id) & (Invoice.organization_id == Payment.organization_id),
+        )
         .filter(
             Payment.organization_id == organization_id,
             Payment.payment_date >= period_start,
             Payment.payment_date <= period_end,
         )
-        .group_by(Payment.payment_date)
-        .order_by(Payment.payment_date.asc())
+        .group_by(Payment.payment_date, Invoice.currency)
+        .order_by(Payment.payment_date.asc(), Invoice.currency.asc())
         .all()
     )
-    revenue_by_day = [{"date": payment_date, "amount": amount} for payment_date, amount in revenue_rows]
+    revenue_by_day = [
+        {"date": payment_date, "currency": currency, "amount": amount}
+        for payment_date, currency, amount in revenue_rows
+    ]
 
     distribution_rows = (
         db.session.query(Invoice.status, func.count(Invoice.id))

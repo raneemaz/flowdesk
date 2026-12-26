@@ -165,8 +165,8 @@ describe("InvoiceDetailPage", () => {
     renderPage();
 
     await screen.findByText("Amount paid");
-    expect((await screen.findAllByText("USD 40.00")).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("USD 60.00")).toBeInTheDocument();
+    expect((await screen.findAllByText("$40.00")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("$60.00")).toBeInTheDocument();
   });
 
   it("shows Issue/Cancel actions and a PDF link for an owner on a payable invoice", async () => {
@@ -260,6 +260,26 @@ describe("InvoiceDetailPage", () => {
         "csrf-abc",
       ),
     );
+  });
+
+  it("limits the payment date to today and shows a refused date next to the field (F-11)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue(SENT_INVOICE);
+    mockCommonQueries();
+    vi.spyOn(paymentsApi, "recordPayment").mockRejectedValue(
+      new ApiError(422, "VALIDATION_ERROR", "Validation failed", { payment_date: "must not be after today (2026-12-26)" }),
+    );
+    const user = userEvent.setup();
+
+    renderPage();
+    const dateInput = await screen.findByLabelText("Date");
+    expect(dateInput).toHaveAttribute("max", expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
+    await user.type(screen.getByLabelText("Amount"), "40.00");
+    await user.type(dateInput, "2026-01-15");
+    await user.type(screen.getByLabelText("Method"), "cash");
+    await user.click(screen.getByRole("button", { name: "Record payment" }));
+
+    expect(await screen.findByText("The payment date can't be after today.")).toBeInTheDocument();
   });
 
   it("shows an error message when cancelling fails", async () => {
