@@ -24,6 +24,23 @@ export function updateOrganization(
   return apiFetch<OrganizationPublic>(`/organizations/${organizationId}`, { method: "PATCH", body: input, csrfToken });
 }
 
+// Organization logo (backend: app/organizations/logo.py). Uploaded once
+// and stored - invoice PDFs embed it and never fetch a URL. PNG/JPEG only;
+// the backend re-checks everything (type from the file's bytes, size,
+// pixel count) - these mirror its defaults for instant feedback.
+export const LOGO_ACCEPTED_TYPES = ["image/png", "image/jpeg"] as const;
+export const LOGO_MAX_BYTES = 1024 * 1024;
+
+export function uploadOrganizationLogo(organizationId: string, file: File, csrfToken: string): Promise<OrganizationPublic> {
+  const body = new FormData();
+  body.append("file", file);
+  return apiFetch<OrganizationPublic>(`/organizations/${organizationId}/logo`, { method: "POST", body, csrfToken });
+}
+
+export function removeOrganizationLogo(organizationId: string, csrfToken: string): Promise<OrganizationPublic> {
+  return apiFetch<OrganizationPublic>(`/organizations/${organizationId}/logo`, { method: "DELETE", csrfToken });
+}
+
 export interface MemberPublic {
   membership_id: string;
   user_id: string;

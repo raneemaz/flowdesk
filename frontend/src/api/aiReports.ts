@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchWithMeta } from "@/api/client";
+import type { AIJob } from "@/types/aiJob";
 import type { PaginationMeta } from "@/types/employee";
 import type { AIReportPublic } from "@/types/aiReport";
 
@@ -38,20 +39,20 @@ export interface GenerateAIReportInput {
 
 // Manual, on-demand generation (backend/app/ai_reports/routes.py's
 // POST .../generate) - alongside, not instead of, FD-059's own weekly
-// scheduled job. A 409 means a report for that exact period already
-// exists (the model's own UniqueConstraint); a 502 means the AI
-// provider itself failed - both are real ApiError responses the
-// caller surfaces, not swallowed here.
-export function generateAIReport(
+// scheduled job. The server queues the work as an AI job and answers
+// 202 at once; a 409 (a report for that exact period already exists)
+// or a 429 (busy, or an AI budget used up) is thrown right away, and a
+// provider failure (502) arrives as the failed job's error - all as
+// ApiError, surfaced by the caller. Poll the job with
+// waitForAIJob (api/aiJobs.ts); its result.report is the new report.
+export function startAIReportGeneration(
   organizationId: string,
   input: GenerateAIReportInput,
   csrfToken: string,
-): Promise<AIReportPublic> {
-  return apiFetch<AIReportPublic>(`/organizations/${organizationId}/ai-reports/generate`, {
+): Promise<AIJob> {
+  return apiFetch<AIJob>(`/organizations/${organizationId}/ai-reports/generate`, {
     method: "POST",
     body: input,
     csrfToken,
-    // Waits on the AI provider (with retries) - longer than the default cap.
-    timeoutMs: 90_000,
   });
 }

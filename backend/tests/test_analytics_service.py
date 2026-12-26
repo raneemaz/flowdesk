@@ -199,7 +199,7 @@ def test_overview_requires_full_scope(app):
         org = _make_org("org-ov-scope")
         with pytest.raises(APIError) as exc_info:
             get_overview_metrics(
-                org.id, "UTC", PermissionScope.OWN, period_start=PERIOD_START, period_end=PERIOD_END
+                org.id, "UTC", PermissionScope.OWN, period_start=PERIOD_START, period_end=PERIOD_END, include_finance=True
             )
         assert exc_info.value.status_code == 403
 
@@ -209,7 +209,7 @@ def test_overview_rejects_inverted_period(app):
         org = _make_org("org-ov-period")
         with pytest.raises(APIError) as exc_info:
             get_overview_metrics(
-                org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_END, period_end=PERIOD_START
+                org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_END, period_end=PERIOD_START, include_finance=True
             )
         assert exc_info.value.status_code == 422
 
@@ -232,7 +232,7 @@ def test_overview_metrics_reconcile_with_fixtures(app):
         invoice = _make_invoice(org, owner, status=InvoiceStatus.SENT, total="200.00", issue_date=date(2026, 1, 15))
         _make_payment(org, invoice, owner, amount="75.00", payment_date=date(2026, 1, 20))
 
-        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END)
+        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END, include_finance=True)
 
         assert result["employee_count"] == 2  # owner + active employee, not the inactive one
         assert result["active_tasks"] == 2  # the two in_progress tasks; the completed one no longer counts
@@ -252,7 +252,7 @@ def test_overview_active_tasks_excludes_completed_and_cancelled(app):
         _complete_task(completed, at=_in_period(1))
         _make_task(org, owner, status=TaskStatus.TODO)
 
-        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END)
+        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END, include_finance=True)
 
         assert result["active_tasks"] == 1
 
@@ -266,9 +266,35 @@ def test_overview_completed_tasks_excludes_outside_period(app):
         outside = _make_task(org, owner, status=TaskStatus.TODO)
         _complete_task(outside, at=datetime(2026, 2, 1, 0, 0, tzinfo=timezone.utc))
 
-        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END)
+        result = get_overview_metrics(org.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END, include_finance=True)
 
         assert result["completed_tasks"] == 1
+
+
+def test_overview_without_finance_omits_money_fields_and_keeps_the_rest(app):
+    """F1 / spec Section 35 #9: a caller without FINANCIAL_REPORTS_VIEW
+    (Manager) gets every operational count but no money totals, even
+    over an all-time custom range."""
+    with app.app_context():
+        org = _make_org("org-ov-nofin")
+        owner = _make_membership(org, "ov-nofin-owner@example.com", MembershipRole.OWNER)
+        _make_task(org, owner, status=TaskStatus.IN_PROGRESS)
+        invoice = _make_invoice(org, owner, status=InvoiceStatus.SENT, total="200.00", issue_date=date(2026, 1, 15))
+        _make_payment(org, invoice, owner, amount="75.00", payment_date=date(2026, 1, 20))
+
+        result = get_overview_metrics(
+            org.id,
+            "UTC",
+            PermissionScope.FULL,
+            period_start=date(2000, 1, 1),
+            period_end=date(2099, 12, 31),
+            include_finance=False,
+        )
+
+        assert result["monthly_invoiced"] is None
+        assert result["monthly_collected"] is None
+        assert result["active_tasks"] == 1
+        assert result["employee_count"] == 1
 
 
 # --- get_employee_performance ---------------------------------------------
@@ -436,6 +462,18 @@ def test_financial_analytics_requires_full_or_accountant_limited(app):
         assert exc_info.value.status_code == 403
 
 
+def test_financial_analytics_rejects_manager_full_scope(app):
+    """F1 / spec Section 35 #9: ANALYTICS_VIEW FULL alone (Manager) is
+    not enough - finance analytics also needs FINANCIAL_REPORTS_VIEW."""
+    with app.app_context():
+        org = _make_org("org-fin-manager")
+        with pytest.raises(APIError) as exc_info:
+            get_financial_analytics(
+                org.id, "UTC", PermissionScope.FULL, MembershipRole.MANAGER, period_start=PERIOD_START, period_end=PERIOD_END
+            )
+        assert exc_info.value.status_code == 403
+
+
 def test_financial_analytics_allows_accountant_limited_scope(app):
     with app.app_context():
         org = _make_org("org-fin-accountant")
@@ -493,7 +531,7 @@ def test_overview_metrics_never_reflect_a_different_organization(app):
         invoice_b = _make_invoice(org_b, owner_b, status=InvoiceStatus.SENT, total="500.00", issue_date=date(2026, 1, 10))
         _make_payment(org_b, invoice_b, owner_b, amount="500.00", payment_date=date(2026, 1, 15))
 
-        result = get_overview_metrics(org_a.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END)
+        result = get_overview_metrics(org_a.id, "UTC", PermissionScope.FULL, period_start=PERIOD_START, period_end=PERIOD_END, include_finance=True)
 
         assert result["employee_count"] == 1  # only org_a's owner, not org_b's owner+employee
         assert result["active_tasks"] == 0

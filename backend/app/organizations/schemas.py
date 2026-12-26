@@ -10,6 +10,9 @@ class CreateOrganizationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
+    # Retired: logo URLs are refused (422) - upload the image with
+    # POST /organizations/{id}/logo. Kept declared so the refusal names
+    # the field instead of a generic "extra field" error.
     logo: str | None = Field(default=None, max_length=2048)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
@@ -29,6 +32,8 @@ class UpdateOrganizationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    # Only `null` is accepted (removes the logo); a URL string is a 422 -
+    # see app.organizations.logo.reject_logo_url.
     logo: str | None = Field(default=None, max_length=2048)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)

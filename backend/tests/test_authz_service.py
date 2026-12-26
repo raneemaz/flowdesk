@@ -166,7 +166,8 @@ class TestCanAssignRole:
             target_membership = db.session.get(Membership, target_membership_id)
             assert can_assign_role(owner_membership, target_membership, MembershipRole.MANAGER) is True
 
-    def test_manager_can_promote_an_employee_to_accountant(self, app):
+    def test_manager_cannot_promote_an_employee_to_accountant(self, app):
+        """Accountant is Owner-only (product owner, 2026-12-25)."""
         manager_id = _make_user(app, "manager@example.com")
         target_id = _make_user(app, "target2@example.com")
         org_id = _make_org(app, "Org", "org")
@@ -176,7 +177,34 @@ class TestCanAssignRole:
         with app.app_context():
             manager_membership = db.session.get(Membership, manager_membership_id)
             target_membership = db.session.get(Membership, target_membership_id)
-            assert can_assign_role(manager_membership, target_membership, MembershipRole.ACCOUNTANT) is True
+            assert can_assign_role(manager_membership, target_membership, MembershipRole.ACCOUNTANT) is False
+            assert can_assign_role(manager_membership, target_membership, MembershipRole.CUSTOMER_SUPPORT) is True
+
+    def test_manager_cannot_change_or_remove_an_existing_accountant(self, app):
+        manager_id = _make_user(app, "manager-acct@example.com")
+        accountant_id = _make_user(app, "accountant-acct@example.com")
+        org_id = _make_org(app, "Org", "org")
+        manager_membership_id = _make_membership(app, org_id, manager_id, MembershipRole.MANAGER)
+        accountant_membership_id = _make_membership(app, org_id, accountant_id, MembershipRole.ACCOUNTANT)
+
+        with app.app_context():
+            manager_membership = db.session.get(Membership, manager_membership_id)
+            accountant_membership = db.session.get(Membership, accountant_membership_id)
+            assert can_assign_role(manager_membership, accountant_membership, MembershipRole.EMPLOYEE) is False
+            # Same role = an access-only change (update_member's status path).
+            assert can_assign_role(manager_membership, accountant_membership, MembershipRole.ACCOUNTANT) is False
+
+    def test_owner_can_make_someone_an_accountant(self, app):
+        owner_id = _make_user(app, "owner-acct@example.com")
+        target_id = _make_user(app, "target-acct@example.com")
+        org_id = _make_org(app, "Org", "org")
+        owner_membership_id = _make_membership(app, org_id, owner_id, MembershipRole.OWNER)
+        target_membership_id = _make_membership(app, org_id, target_id, MembershipRole.EMPLOYEE)
+
+        with app.app_context():
+            owner_membership = db.session.get(Membership, owner_membership_id)
+            target_membership = db.session.get(Membership, target_membership_id)
+            assert can_assign_role(owner_membership, target_membership, MembershipRole.ACCOUNTANT) is True
 
     def test_manager_cannot_promote_anyone_to_owner_or_manager(self, app):
         manager_id = _make_user(app, "manager2@example.com")
@@ -222,10 +250,10 @@ class TestCanAssignRole:
         with app.app_context():
             manager_membership = db.session.get(Membership, manager_membership_id)
             target_membership = db.session.get(Membership, target_membership_id)
-            # Role-level logic alone would allow this (Employee -> Accountant
-            # is within a Manager's permitted set) - only the organization
-            # mismatch must block it.
-            assert can_assign_role(manager_membership, target_membership, MembershipRole.ACCOUNTANT) is False
+            # Role-level logic alone would allow this (Employee ->
+            # CustomerSupport is within a Manager's permitted set) - only
+            # the organization mismatch must block it.
+            assert can_assign_role(manager_membership, target_membership, MembershipRole.CUSTOMER_SUPPORT) is False
 
     def test_employee_cannot_change_anyones_role(self, app):
         employee_id = _make_user(app, "employee@example.com")

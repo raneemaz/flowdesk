@@ -105,6 +105,33 @@ def test_patch_replaces_line_items_and_recalculates_totals(client, app):
     assert body["total"] == "40.00"
 
 
+
+def test_patch_refusing_a_line_total_too_large_to_store_keeps_the_old_lines(client, app):
+    csrf_token = _register_and_login(client, "owner-patch-overflow@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+    invoice = _create_invoice(
+        client,
+        csrf_token,
+        org["id"],
+        customer_id=customer_id,
+        line_items=[{"description": "Widget", "quantity": "2", "unit_price": "5.00"}],
+    ).get_json()["data"]
+
+    response = _patch_invoice(
+        client,
+        csrf_token,
+        org["id"],
+        invoice["id"],
+        line_items=[{"description": "Huge", "quantity": "99999999.99", "unit_price": "9999999999.99"}],
+    )
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["code"] == "AMOUNT_TOO_LARGE"
+    with app.app_context():
+        lines = db.session.query(InvoiceLineItem).all()
+        assert [(line.description, str(line.line_total)) for line in lines] == [("Widget", "10.00")]
+
 def test_patch_updates_discount_and_recalculates(client, app):
     csrf_token = _register_and_login(client, "owner3@example.com")
     org = _create_org(client, csrf_token)

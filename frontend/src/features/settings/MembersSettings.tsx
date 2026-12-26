@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { ROLE_LABELS } from "@/features/employees/constants";
-import { canManageEmployeeProfile, invitableRoles } from "@/features/employees/permissions";
+import { canAssignMemberRole, invitableRoles } from "@/features/employees/permissions";
 import { InviteEmployeeDialog } from "@/features/invitations/InviteEmployeeDialog";
 import type { MembershipRole } from "@/types/organization";
 
@@ -95,7 +95,7 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
           <ul className="flex flex-col" aria-label="Members">
             {members.map((member) => {
               const isSelf = member.user_id === user?.id;
-              const canManage = !isSelf && canManageEmployeeProfile(viewerRole, member.role);
+              const canManage = !isSelf && canAssignMemberRole(viewerRole, member.role);
               const isActive = member.status === "active";
               return (
                 <li

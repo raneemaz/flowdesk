@@ -10,13 +10,21 @@ by caller scope rather than by a route-level gate.
 
 `@csrf_protect` even though this makes no database write - a request
 here spends real money on an AI provider call, which deserves the
-same forgery protection as a persisted write."""
+same forgery protection as a persisted write.
 
-from flask import Blueprint, current_app, g, jsonify, request
+F11/F13: the question is answered by a background job on the Celery
+worker, never in this request worker (`app.ai_jobs`). Once the body is
+valid, this route checks the budgets (`429 AI_BUDGET_EXHAUSTED`), takes
+an in-flight slot for the caller and one for the organization (`429
+AI_REQUEST_IN_PROGRESS`), queues the job and answers `202` with it; the
+answer is read from `GET .../ai-jobs/<job_id>`."""
+
+from flask import Blueprint, current_app, g, jsonify, request, url_for
 from pydantic import ValidationError
 
+from app.ai.limits import AILimitError, ai_limit_api_error
 from app.ai_assistant.schemas import AskAssistantRequest
-from app.ai_assistant.service import AIAssistantError, ask_assistant
+from app.ai_jobs.service import KIND_ASSISTANT, create_ai_job
 from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
@@ -42,23 +50,16 @@ def post_ask_assistant(organization_id):
         )
 
     try:
-        answer = ask_assistant(
-            g.current_membership.organization,
-            g.permission_scope,
-            g.current_membership.role,
-            g.current_membership.id,
-            body.question,
+        job = create_ai_job(
+            KIND_ASSISTANT,
+            organization=g.current_membership.organization,
+            user_id=g.current_user.id,
+            payload={"question": body.question},
         )
-    except AIAssistantError as exc:
-        from flask import current_app
+    except AILimitError as exc:
+        raise ai_limit_api_error(exc) from exc
 
-        current_app.logger.warning("AI assistant failed for organization %s: %s", organization_id, exc)
-        raise APIError(
-            "The assistant could not answer that question.",
-            status_code=502,
-            code="AI_ASSISTANT_FAILED",
-            details={"reason": "upstream_provider_error"},
-        )
-
-    response_body = {"success": True, "message": "Assistant answered", "data": {"answer": answer}}
-    return jsonify(response_body), 200
+    response_body = {"success": True, "message": "Assistant question queued", "data": job}
+    response = jsonify(response_body)
+    response.headers["Location"] = url_for("ai_jobs.get_ai_job", organization_id=organization_id, job_id=job["id"])
+    return response, 202

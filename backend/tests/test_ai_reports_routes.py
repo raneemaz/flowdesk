@@ -27,6 +27,21 @@ def _register_and_login(client, email, name="Test User", password="correct horse
     return _login(client, email, password)
 
 
+def _generate(client, organization_id, csrf_token, body):
+    """POST .../generate (an AI job, run inline in tests) and read the
+    job back the way the frontend does."""
+    response = client.post(
+        f"/api/v1/organizations/{organization_id}/ai-reports/generate",
+        json=body,
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    if response.status_code != 202:
+        return response, None
+    job_id = response.get_json()["data"]["id"]
+    job = client.get(f"/api/v1/organizations/{organization_id}/ai-jobs/{job_id}").get_json()["data"]
+    return response, job
+
+
 def _create_org(client, csrf_token, name="Org One"):
     return client.post("/api/v1/organizations", json={"name": name}, headers={"X-CSRF-Token": csrf_token}).get_json()[
         "data"
@@ -42,7 +57,15 @@ def _give_role(app, organization_id, email, role, status=MembershipStatus.ACTIVE
         return str(membership.id)
 
 
-def _make_ai_report(app, organization_id, period_start="2026-01-01", period_end="2026-01-31"):
+_FINANCE_SNAPSHOT = {
+    "overview": {"employee_count": 2, "monthly_invoiced": "100.00", "monthly_collected": "40.00"},
+    "employees": [],
+    "departments": [],
+    "finance": {"total_invoiced": "100.00", "total_collected": "40.00", "outstanding_balance": "60.00"},
+}
+
+
+def _make_ai_report(app, organization_id, period_start="2026-01-01", period_end="2026-01-31", snapshot=None):
     import datetime as dt
 
     from app.ai_reports.service import save_ai_report
@@ -54,14 +77,15 @@ def _make_ai_report(app, organization_id, period_start="2026-01-01", period_end=
             period_end=period_end,
             business_overview="x",
             employee_productivity="x",
-            financial_overview="x",
+            financial_overview="Collected $40 of $100.",
             operational_problems="x",
             recommendations=[],
             missing_data=[],
             model="claude-haiku-5-5",
             generated_at=dt.datetime(2026, 2, 1, tzinfo=dt.timezone.utc),
+            financial_recommendations=["Chase the $60 outstanding."],
         )
-        report = save_ai_report(uuid.UUID(organization_id), "weekly", {}, output)
+        report = save_ai_report(uuid.UUID(organization_id), "weekly", snapshot or {}, output)
         return str(report.id)
 
 
@@ -80,21 +104,19 @@ def test_owner_generating_a_report_fails_cleanly_without_a_configured_api_key(cl
     csrf_token = _register_and_login(client, "owner-gen@example.com")
     org = _create_org(client, csrf_token)
 
-    response = client.post(
-        f"/api/v1/organizations/{org['id']}/ai-reports/generate",
-        json={"period": "current_month"},
-        headers={"X-CSRF-Token": csrf_token},
-    )
+    response, job = _generate(client, org["id"], csrf_token, {"period": "current_month"})
 
-    assert response.status_code == 502
-    error = response.get_json()["error"]
+    assert response.status_code == 202
+    assert job["status"] == "failed"
+    error = job["error"]
+    assert error["status_code"] == 502
     assert error["code"] == "AI_GENERATION_FAILED"
-    # No raw upstream/exception text in the response - a caught
+    # No raw upstream/exception text in the job - a caught
     # AIReportGenerationError must never be echoed to the client (it
     # can wrap an upstream provider's own raw error body); the detail
     # stays a fixed, generic reason.
     assert error["details"] == {"reason": "upstream_provider_error"}
-    assert "An Anthropic API key is required" not in response.get_data(as_text=True)
+    assert "An Anthropic API key is required" not in str(job)
     with app.app_context():
         assert db.session.query(AIReport).count() == 0
 
@@ -127,13 +149,10 @@ def test_manager_can_attempt_to_generate_a_report(client, app):
     manager_csrf = _register_and_login(client, manager_email)
     _give_role(app, org["id"], manager_email, MembershipRole.MANAGER)
 
-    response = client.post(
-        f"/api/v1/organizations/{org['id']}/ai-reports/generate",
-        json={"period": "current_month"},
-        headers={"X-CSRF-Token": manager_csrf},
-    )
+    response, job = _generate(client, org["id"], manager_csrf, {"period": "current_month"})
 
-    assert response.status_code == 502  # not 403 - the permission check passed
+    assert response.status_code == 202  # not 403 - the permission check passed
+    assert job["error"]["code"] == "AI_GENERATION_FAILED"
 
 
 def test_generate_rejects_a_custom_period_missing_bounds(client, app):
@@ -194,14 +213,13 @@ def test_owner_can_generate_and_persist_a_real_report_end_to_end(client, app, mo
     csrf_token = _register_and_login(client, "owner-gen-e2e@example.com")
     org = _create_org(client, csrf_token)
 
-    response = client.post(
-        f"/api/v1/organizations/{org['id']}/ai-reports/generate",
-        json={"period": "current_month"},
-        headers={"X-CSRF-Token": csrf_token},
-    )
+    response, job = _generate(client, org["id"], csrf_token, {"period": "current_month"})
 
-    assert response.status_code == 201
-    data = response.get_json()["data"]
+    assert response.status_code == 202
+    assert response.headers["Location"].endswith(f"/ai-jobs/{job['id']}")
+    assert job["kind"] == "ai_report"
+    assert job["status"] == "succeeded"
+    data = job["result"]["report"]
     assert data["recommendations"] == ["Follow up."]
     assert data["provider"] == "anthropic"
     with app.app_context():
@@ -301,7 +319,80 @@ def test_owner_can_view_one_ai_report(client, app):
         "provider",
         "generated_at",
         "created_at",
+        "finance_redacted",
+        "narrative_withheld",
     }
+    assert data["finance_redacted"] is False
+
+
+def _manager_csrf(client, app, org_id, email):
+    csrf = _register_and_login(client, email)
+    _give_role(app, org_id, email, MembershipRole.MANAGER)
+    return csrf
+
+
+def test_manager_list_and_detail_withhold_finance(client, app):
+    """Spec Section 35 #9: Managers keep AI Reports but never see the
+    finance snapshot, overview money totals or finance narrative."""
+    owner_csrf = _register_and_login(client, "owner-ai-fin@example.com")
+    org = _create_org(client, owner_csrf)
+    report_id = _make_ai_report(app, org["id"], snapshot=_FINANCE_SNAPSHOT)
+    manager_csrf = _manager_csrf(client, app, org["id"], "manager-ai-fin@example.com")
+
+    list_response = client.get(f"/api/v1/organizations/{org['id']}/ai-reports", headers={"X-CSRF-Token": manager_csrf})
+    detail_response = client.get(
+        f"/api/v1/organizations/{org['id']}/ai-reports/{report_id}", headers={"X-CSRF-Token": manager_csrf}
+    )
+
+    assert list_response.status_code == 200
+    assert detail_response.status_code == 200
+    for data in (list_response.get_json()["data"][0], detail_response.get_json()["data"]):
+        assert data["finance_redacted"] is True
+        assert data["metrics_snapshot"]["finance"] is None
+        assert data["metrics_snapshot"]["overview"]["monthly_invoiced"] is None
+        assert data["metrics_snapshot"]["overview"]["monthly_collected"] is None
+        assert data["metrics_snapshot"]["overview"]["employee_count"] == 2
+        assert data["summary"]["financial_overview"] is None
+        assert data["summary"]["financial_recommendations"] == []
+        assert "100.00" not in str(data) and "$60" not in str(data)
+
+
+def test_owner_still_sees_finance_in_ai_reports(client, app):
+    owner_csrf = _register_and_login(client, "owner-ai-fin-full@example.com")
+    org = _create_org(client, owner_csrf)
+    report_id = _make_ai_report(app, org["id"], snapshot=_FINANCE_SNAPSHOT)
+
+    data = client.get(
+        f"/api/v1/organizations/{org['id']}/ai-reports/{report_id}", headers={"X-CSRF-Token": owner_csrf}
+    ).get_json()["data"]
+
+    assert data["finance_redacted"] is False
+    assert data["metrics_snapshot"]["finance"]["total_invoiced"] == "100.00"
+    assert data["summary"]["financial_overview"] == "Collected $40 of $100."
+    assert data["summary"]["financial_recommendations"] == ["Chase the $60 outstanding."]
+
+
+def test_manager_generated_report_response_withholds_finance(client, app, monkeypatch):
+    monkeypatch.setattr("app.ai.service.build_default_provider", _fake_provider_returning_valid_json)
+    owner_csrf = _register_and_login(client, "owner-ai-gen-fin@example.com")
+    org = _create_org(client, owner_csrf)
+    manager_csrf = _manager_csrf(client, app, org["id"], "manager-ai-gen-fin@example.com")
+
+    # Generation is an AI job (W2); the finished job's report must be
+    # withheld the same way as list and detail responses.
+    response, job = _generate(client, org["id"], manager_csrf, {"period": "current_month"})
+
+    assert response.status_code == 202
+    assert job["status"] == "succeeded"
+    data = job["result"]["report"]
+    assert data["finance_redacted"] is True
+    assert data["metrics_snapshot"]["finance"] is None
+    assert data["summary"]["financial_overview"] is None
+    # The stored, shared report still has the finance section for Owners.
+    with app.app_context():
+        stored = db.session.query(AIReport).filter_by(organization_id=uuid.UUID(org["id"])).one()
+        assert stored.metrics_snapshot["finance"] is not None
+        assert stored.summary["financial_overview"] == "x"
 
 
 def test_owner_gets_404_for_a_report_from_another_organization(client, app):
@@ -317,3 +408,105 @@ def test_owner_gets_404_for_a_report_from_another_organization(client, app):
     )
 
     assert response.status_code == 404
+
+
+# --- F11/F13: AI limits on generation ---------------------------------------
+
+
+def test_a_duplicate_period_is_refused_before_any_ai_call(client, app, monkeypatch):
+    calls = []
+
+    def _counting_provider():
+        calls.append(1)
+        return _fake_provider_returning_valid_json()
+
+    monkeypatch.setattr("app.ai.service.build_default_provider", _counting_provider)
+    csrf_token = _register_and_login(client, "owner-gen-dup-precheck@example.com")
+    org = _create_org(client, csrf_token)
+    _make_ai_report(app, org["id"])
+
+    response = client.post(
+        f"/api/v1/organizations/{org['id']}/ai-reports/generate",
+        json={"period": "custom", "period_start": "2026-01-01", "period_end": "2026-01-31"},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "REPORT_ALREADY_EXISTS"
+    assert calls == []
+
+
+def test_generation_is_refused_when_the_organization_budget_is_used_up(client, app, monkeypatch):
+    from app.ai.limits import AIUsageContext, reserve_ai_call
+
+    monkeypatch.setattr("app.ai.service.build_default_provider", _fake_provider_returning_valid_json)
+    app.config["AI_ORG_MONTHLY_REQUEST_BUDGET"] = 2
+    app.config["AI_MEMBER_BUDGET_SHARE_PERCENT"] = 100
+    app.config["AI_WEEKLY_REPORT_RESERVED_PERCENT"] = 0
+    csrf_token = _register_and_login(client, "owner-gen-budget@example.com")
+    org = _create_org(client, csrf_token)
+    with app.app_context():
+        organization = db.session.get(Organization, uuid.UUID(org["id"]))
+        for _ in range(2):  # the weekly job spent it all
+            reserve_ai_call(AIUsageContext.scheduled(organization), 1)
+
+    response, _ = _generate(client, org["id"], csrf_token, {"period": "current_month"})
+
+    assert response.status_code == 429
+    error = response.get_json()["error"]
+    assert error["code"] == "AI_BUDGET_EXHAUSTED"
+    assert error["details"]["scope"] == "organization"
+    with app.app_context():
+        assert db.session.query(AIReport).count() == 0
+
+
+def test_generation_is_refused_while_the_organization_slots_are_full(client, app, monkeypatch):
+    from app.ai.limits import acquire_ai_slots
+
+    monkeypatch.setattr("app.ai.service.build_default_provider", _fake_provider_returning_valid_json)
+    app.config["AI_MAX_IN_FLIGHT_PER_ORGANIZATION"] = 2
+    csrf_token = _register_and_login(client, "owner-gen-busy@example.com")
+    org = _create_org(client, csrf_token)
+
+    with app.app_context():
+        for _ in range(2):  # other members' queued or running jobs
+            acquire_ai_slots(uuid.uuid4(), uuid.UUID(org["id"]))
+
+    response, _ = _generate(client, org["id"], csrf_token, {"period": "current_month"})
+
+    assert response.status_code == 429
+    assert response.get_json()["error"]["code"] == "AI_REQUEST_IN_PROGRESS"
+    assert response.get_json()["error"]["details"] == {"scope": "organization"}
+
+
+def test_a_report_job_is_rechecked_for_full_scope_when_it_runs(client, app, monkeypatch):
+    calls = []
+
+    def _counting_provider():
+        calls.append(1)
+        return _fake_provider_returning_valid_json()
+
+    monkeypatch.setattr("app.ai.service.build_default_provider", _counting_provider)
+    app.config["AI_JOB_DISPATCH"] = "manual"
+    csrf_token = _register_and_login(client, "owner-gen-recheck@example.com")
+    org = _create_org(client, csrf_token)
+    manager_email = "manager-gen-recheck@example.com"
+    manager_csrf = _register_and_login(client, manager_email)
+    membership_id = _give_role(app, org["id"], manager_email, MembershipRole.MANAGER)
+
+    response, job = _generate(client, org["id"], manager_csrf, {"period": "current_month"})
+    assert response.status_code == 202
+
+    with app.app_context():
+        membership = db.session.get(Membership, uuid.UUID(membership_id))
+        membership.role = MembershipRole.EMPLOYEE  # demoted while the job was queued
+        db.session.commit()
+
+        from app.ai_jobs.service import run_ai_job
+
+        run_ai_job(job["id"])
+
+    finished = client.get(f"/api/v1/organizations/{org['id']}/ai-jobs/{job['id']}").get_json()["data"]
+    assert finished["status"] == "failed"
+    assert finished["error"]["code"] == "FORBIDDEN"
+    assert calls == []

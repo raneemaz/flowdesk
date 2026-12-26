@@ -2,11 +2,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 
 import * as authApi from "@/api/auth";
 import { ApiError } from "@/api/client";
+import { queryClient } from "@/lib/queryClient";
 import type { UserPublic } from "@/types/user";
 
-// The CSRF token is only ever returned once, in POST /auth/login's
-// response body (docs/API.md) - there is no endpoint that hands it back
-// out again. Without persisting it somewhere JS can read, a page
+// The CSRF token is returned in POST /auth/login's response body
+// (docs/API.md), and GET /auth/csrf-token hands the same token out again.
+// Without persisting it somewhere JS can read, a page
 // refresh would leave an otherwise-valid session (the HttpOnly cookie
 // survives refreshes just fine) unable to make any state-changing
 // request until the user logs in again.
@@ -18,10 +19,10 @@ import type { UserPublic } from "@/types/user";
 // that guidance is about long-lived *auth* tokens replacing the
 // HttpOnly session cookie (e.g. a JWT), not a CSRF token that is
 // useless without that cookie (which JS can never read) alongside it.
-// Known limitation: a second tab opened after login (not itself
-// through a fresh login in that tab) sees the user as authenticated
-// via the cookie but has no CSRF token in its own sessionStorage, so a
-// mutation there (e.g. logout) will fail until that tab's own login.
+// A tab opened after login (a bookmark, a new window) is signed in by
+// the cookie but starts with empty sessionStorage, so it fetches the
+// session's token from GET /auth/csrf-token before reporting itself
+// authenticated. Logout always asks the server (see logout below).
 const CSRF_STORAGE_KEY = "flowdesk:csrf_token";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
@@ -31,7 +32,9 @@ interface AuthContextValue {
   status: AuthStatus;
   csrfToken: string | null;
   login: (email: string, password: string, turnstileToken?: string) => Promise<void>;
-  register: (name: string, email: string, password: string, turnstileToken?: string) => Promise<void>;
+  /** Email-first sign-up: only the address (name and password are chosen when the emailed link is opened). */
+  register: (email: string, turnstileToken?: string) => Promise<void>;
+  /** Rejects, leaving the user signed in, if the server could not end the session. */
   logout: () => Promise<void>;
   /** Swap in the user record a profile update returned (Settings > My account). */
   replaceUser: (updated: UserPublic) => void;
@@ -49,10 +52,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     authApi
       .getCurrentUser()
-      .then((currentUser) => {
+      .then(async (currentUser) => {
+        let token = sessionStorage.getItem(CSRF_STORAGE_KEY);
+        if (!token) {
+          try {
+            token = await authApi.getCsrfToken();
+            sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+          } catch (error) {
+            // Still signed in for reading; saving will fail until the
+            // user logs in again in this tab.
+            console.error("Couldn't fetch the CSRF token for this tab.", error);
+          }
+        }
         if (!isMounted) return;
         setUser(currentUser);
-        setCsrfToken(sessionStorage.getItem(CSRF_STORAGE_KEY));
+        setCsrfToken(token);
         setStatus("authenticated");
       })
       .catch(() => {
@@ -68,40 +82,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string, turnstileToken?: string) => {
     const result = await authApi.login({ email, password, turnstile_token: turnstileToken });
+    // Most query keys are scoped by organization only, not by user, so a
+    // previous session's responses in this tab's (app-wide) React Query
+    // cache would otherwise be rendered to the new user before their own
+    // refetch replaces them. Dropped before the new user is set.
+    queryClient.clear();
     sessionStorage.setItem(CSRF_STORAGE_KEY, result.csrf_token);
     setCsrfToken(result.csrf_token);
     setUser(result.user);
     setStatus("authenticated");
   }, []);
 
-  const register = useCallback(async (name: string, email: string, password: string, turnstileToken?: string) => {
-    // Does not log in - registration never starts a session
-    // (backend/docs/API.md). The caller is responsible for navigating
-    // to the login page afterward.
-    await authApi.register({ name, email, password, turnstile_token: turnstileToken });
+  const register = useCallback(async (email: string, turnstileToken?: string) => {
+    // Does not log in - registration never starts a session, and the
+    // account only exists once the emailed link is confirmed
+    // (backend/docs/API.md). The caller shows the "check your email" step.
+    await authApi.register({ email, turnstile_token: turnstileToken });
   }, []);
 
   const logout = useCallback(async () => {
     try {
-      if (csrfToken) {
-        await authApi.logout(csrfToken);
-      }
+      // Asked from the server rather than read from this tab's
+      // sessionStorage: a tab opened after login, or after a browser
+      // restart, has no copy, and a copy from an earlier session no longer
+      // matches. Either way the server would refuse the logout and keep
+      // the session (and its cookie) alive.
+      const token = await authApi.getCsrfToken();
+      await authApi.logout(token);
     } catch (error) {
       // A 401 here means the session was already gone server-side
       // (expired, or revoked elsewhere) - nothing left to destroy, so
       // this isn't a failure from the user's point of view. Any other
-      // error still clears local state below rather than leaving the
-      // UI stuck showing a now-useless session.
+      // error (403, timeout, 5xx, network) means the session may still
+      // be alive: stay signed in and let the caller report it, rather
+      // than show a sign-out that did not happen.
       if (!(error instanceof ApiError && error.status === 401)) {
-        console.error("Logout request failed; clearing local session state anyway.", error);
+        throw error;
       }
-    } finally {
-      sessionStorage.removeItem(CSRF_STORAGE_KEY);
-      setCsrfToken(null);
-      setUser(null);
-      setStatus("unauthenticated");
     }
-  }, [csrfToken]);
+    sessionStorage.removeItem(CSRF_STORAGE_KEY);
+    // Logout is an SPA navigation (no page reload), so this user's
+    // cached API responses must not outlive their session in this tab.
+    queryClient.clear();
+    setCsrfToken(null);
+    setUser(null);
+    setStatus("unauthenticated");
+  }, []);
 
   const replaceUser = useCallback((updated: UserPublic) => setUser(updated), []);
 

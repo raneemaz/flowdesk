@@ -2,34 +2,11 @@ import hashlib
 import secrets
 
 from flask import current_app, session
-from sqlalchemy.exc import IntegrityError
 
 from app.errors import APIError
 from app.extensions import db
 from app.models import User, UserStatus
 from app.security import DUMMY_PASSWORD_HASH, verify_password
-
-
-def register_user(name: str, email: str, password: str) -> User:
-    """Creates a User. Relies on the DB's unique constraint on email
-    (not a check-then-insert) so concurrent registrations with the same
-    email can never both succeed - a SELECT-first check would race."""
-    user = User(name=name, email=email)
-    user.set_password(password)
-
-    db.session.add(user)
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        raise APIError(
-            "An account with this email already exists.",
-            status_code=409,
-            code="EMAIL_ALREADY_REGISTERED",
-            details={"email": "already registered"},
-        )
-
-    return user
 
 
 def authenticate_user(email: str, password: str) -> User:
@@ -70,7 +47,19 @@ def authenticate_user(email: str, password: str) -> User:
             code=f"ACCOUNT_{user.status.value.upper()}",
         )
 
+    if current_app.config["EMAIL_VERIFICATION_REQUIRED"] and user.email_verified_at is None:
+        raise _email_not_verified()
+
     return user
+
+
+def _email_not_verified() -> APIError:
+    return APIError(
+        "Confirm your email address before logging in. Use the link we emailed you, or reset your password "
+        "to get a new link.",
+        status_code=403,
+        code="EMAIL_NOT_VERIFIED",
+    )
 
 
 def create_session(user: User) -> str:
@@ -86,12 +75,17 @@ def create_session(user: User) -> str:
     that ID become authenticated once the victim logs in.
     """
     session.clear()
-    current_app.session_interface.regenerate(session)
     session.permanent = True
     session["user_id"] = str(user.id)
     session["pw_fp"] = password_fingerprint(user)
     csrf_token = secrets.token_urlsafe(32)
     session["csrf_token"] = csrf_token
+    # Must run only once the session holds data: Flask-Session's
+    # regenerate() silently does nothing for an "empty" session, and a
+    # session whose only key is "_permanent" - exactly what clear() leaves
+    # behind - counts as empty. Called straight after clear(), it never
+    # rotated the ID, so a live pre-login cookie stayed valid after login.
+    current_app.session_interface.regenerate(session)
     return csrf_token
 
 

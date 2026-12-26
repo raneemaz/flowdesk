@@ -185,6 +185,44 @@ def test_owner_can_view_overview_analytics(client, app):
     }
 
 
+def test_manager_overview_has_no_money_totals(client, app):
+    """F1 / spec Section 35 #9: a Manager keeps the overview's
+    operational counts but gets null money totals - including over an
+    all-time custom range, which would otherwise equal total invoiced/
+    collected."""
+    csrf_token = _register_and_login(client, "owner-ov-mgr@example.com")
+    org = _create_org(client, csrf_token)
+    _register_and_login(client, "manager-ov-mgr@example.com", name="Manager Overview")
+    _give_role(app, org["id"], "manager-ov-mgr@example.com", MembershipRole.MANAGER)
+    manager_csrf = _login(client, "manager-ov-mgr@example.com")
+
+    for query in ("period=current_month", "period=custom&period_start=2000-01-01&period_end=2099-12-31"):
+        response = client.get(
+            f"/api/v1/organizations/{org['id']}/analytics/overview?{query}",
+            headers={"X-CSRF-Token": manager_csrf},
+        )
+
+        assert response.status_code == 200
+        data = response.get_json()["data"]
+        assert data["employee_count"] == 2
+        assert data["monthly_invoiced"] is None
+        assert data["monthly_collected"] is None
+
+
+def test_owner_overview_still_has_money_totals(client, app):
+    csrf_token = _register_and_login(client, "owner-ov-money@example.com")
+    org = _create_org(client, csrf_token)
+
+    response = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/overview?period=current_month",
+        headers={"X-CSRF-Token": csrf_token},
+    )
+
+    data = response.get_json()["data"]
+    assert data["monthly_invoiced"] == "0.00"
+    assert data["monthly_collected"] == "0.00"
+
+
 def test_employee_cannot_view_overview_analytics(client, app):
     csrf_token = _register_and_login(client, "owner2@example.com")
     org = _create_org(client, csrf_token)
@@ -437,6 +475,24 @@ def test_accountant_can_view_financial_analytics(client, app):
     )
 
     assert response.status_code == 200
+
+
+def test_manager_cannot_view_financial_analytics(client, app):
+    """F1 / spec Section 35 #9: Manager has ANALYTICS_VIEW FULL but no
+    FINANCIAL_REPORTS_VIEW, so finance analytics is 403."""
+    csrf_token = _register_and_login(client, "owner-fin-mgr@example.com")
+    org = _create_org(client, csrf_token)
+    _register_and_login(client, "manager-fin-mgr@example.com", name="Manager Finance")
+    _give_role(app, org["id"], "manager-fin-mgr@example.com", MembershipRole.MANAGER)
+    manager_csrf = _login(client, "manager-fin-mgr@example.com")
+
+    response = client.get(
+        f"/api/v1/organizations/{org['id']}/analytics/finance?period=current_month",
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "FORBIDDEN"
 
 
 def test_customer_support_cannot_view_financial_analytics(client, app):

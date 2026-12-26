@@ -62,8 +62,19 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export const TIMEOUT_MESSAGE = "The server took too long to respond. Check your connection and try again.";
 
+// Turns an API path the backend returns (e.g. an organization's
+// `logo`, "/api/v1/organizations/{id}/logo?v=...") into a URL on the
+// configured API base, so it also works when the API is on another origin.
+export function apiUrl(path: string): string {
+  const relative = path.startsWith("/api/v1/") ? path.slice("/api/v1".length) : path;
+  return `${API_BASE_URL}${relative}`;
+}
+
 async function request<T>(path: string, options: ApiRequestOptions = {}): Promise<SuccessEnvelope<T>> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  // FormData (file uploads) sets its own multipart Content-Type with the
+  // boundary; everything else is JSON.
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  const headers: Record<string, string> = isFormData ? {} : { "Content-Type": "application/json" };
   if (options.csrfToken) {
     headers["X-CSRF-Token"] = options.csrfToken;
   }
@@ -74,7 +85,7 @@ async function request<T>(path: string, options: ApiRequestOptions = {}): Promis
       method: options.method ?? "GET",
       headers,
       credentials: "include",
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: isFormData ? (options.body as FormData) : options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch (error) {

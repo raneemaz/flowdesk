@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { RoleDashboard } from "@/features/dashboard/RoleDashboard";
+import { PendingInvitations } from "@/features/invitations/PendingInvitations";
 
 const ROLE_LABELS: Record<string, string> = {
   owner: "Owner",
@@ -29,10 +30,17 @@ export function HomePage() {
     <div className="flex max-w-7xl flex-col gap-6 px-6 py-8 lg:px-10">
       {isLoading && <p className="text-sm text-foreground/70">Loading your organizations…</p>}
 
+      {/* Invitations to the signed-in person's address - the way an
+          invited person joins, with or without the emailed link. */}
+      {!isLoading && <PendingInvitations />}
+
       {!isLoading && !activeMembership && (
         <div className="flex flex-col items-center gap-3 rounded-md border border-border bg-card p-4 sm:p-6 text-center">
           {user && <p className="text-sm text-foreground/70">Logged in as {user.name} ({user.email})</p>}
           <p className="text-sm text-foreground/70">You don&apos;t belong to an organization yet.</p>
+          <p className="text-sm text-foreground/70">
+            Been invited? Ask the person who invited you to use this address; the invitation shows up here.
+          </p>
           <Button asChild>
             <Link to="/organizations/new">Create your first organization</Link>
           </Button>

@@ -44,7 +44,46 @@ role live in `Membership` (FD-012+), not here.
 | `email` | varchar(320) | required, unique, normalized to lowercase + trimmed |
 | `password_hash` | varchar(255) | Argon2id via `app.security`, never plaintext |
 | `status` | enum (`user_status`) | `active` / `inactive` / `suspended`; defaults to `active` |
+| `email_verified_at` | timestamptz, nullable | when the owner of `email` confirmed it (revision `c4e1a7b9d2f3`). Set for every account created through sign-up; accounts that existed before were backfilled from `created_at`. Login and `login_required` refuse an account where it is NULL while `EMAIL_VERIFICATION_REQUIRED` is on |
 | `created_at`, `updated_at` | timestamptz | |
+
+### `pending_registrations` (email verification)
+
+A sign-up waiting for its emailed link to be confirmed (Section 35 open
+decision #2). Not organization-scoped. Email-first: holds no name or
+password - those are chosen on `POST /auth/verify-email`, which turns
+the row into a `users` row and deletes it. Expired rows are purged on
+each sign-up/resend.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID | PK |
+| `email` | varchar(320) | normalized; **unique** - one pending sign-up per address. While it is valid, further sign-ups/resends re-send the same link; it reserves nothing |
+| `token_hash` | varchar(64) | SHA-256 hex of the emailed token (never the token); unique |
+| `token_seed` | varchar(64) | random; the token is HMAC-SHA256(`SECRET_KEY`, seed), so the same link can be re-sent without storing it. A dump without `SECRET_KEY` yields no usable link |
+| `expires_at` | timestamptz | indexed; `EMAIL_VERIFICATION_TOKEN_HOURS` (24) after the link was issued (a new link is issued only once the old one expired) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Sign-up also upserts a row when the email already has an account (its
+link is never sent, and confirming fails because the account exists) -
+that keeps the request's work, and therefore its timing, identical for
+new and existing addresses.
+
+### `password_reset_tokens` (password reset)
+
+An emailed password-reset link (`POST /auth/request-password-reset`).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID | PK |
+| `user_id` | UUID | FK `users.id`, `ON DELETE CASCADE`; **unique** - one live link per user, re-sent while valid |
+| `token_hash` | varchar(64) | SHA-256 hex of the emailed token; unique |
+| `token_seed` | varchar(64) | as in `pending_registrations` |
+| `expires_at` | timestamptz | indexed; `PASSWORD_RESET_TOKEN_MINUTES` (60) after issue |
+| `created_at`, `updated_at` | timestamptz | |
+
+Deleted when used (single use). Both tables are created by revision
+`c4e1a7b9d2f3`.
 
 **Password hashing:** Argon2id (`argon2-cffi`), chosen over Werkzeug's
 built-in scrypt as the stronger, currently-recommended default (NFR-001
@@ -73,19 +112,39 @@ fillable later in settings.
 | `id` | UUID | PK |
 | `name` | varchar(255) | required, trimmed, non-empty |
 | `slug` | varchar(255) | required, unique, normalized to lowercase; letters/digits/hyphens only. Auto-generated from `name` by `app.organizations.service.create_organization()` (FD-013), with `-2`/`-3`/... collision handling - this model only enforces the column's own format/uniqueness invariants |
-| `logo` | varchar(2048) | optional (URL) |
+| `legacy_logo_url` | varchar(2048) | optional. Was `logo` (a URL) until migration `3c9e5b7a1d42`; kept read-only so owners can see what to re-upload. Never rendered or fetched - the logo is now an uploaded image in `organization_logos`. Cleared when a logo is uploaded or removed |
 | `email` | varchar(320) | optional, org contact email - distinct from any `User.email` |
 | `phone` | varchar(50) | optional |
 | `address` | text | optional, unstructured for V1 |
 | `currency` | varchar(3) | required, defaults to `'USD'`; normalized to uppercase, must be exactly 3 letters (ISO 4217 format, not validated against a real currency list) |
 | `timezone` | varchar(64) | required, defaults to `'UTC'` (IANA zone name expected, not validated) |
 | `date_format` | varchar(32) | optional |
+| `created_by_user_id` | UUID, nullable | FK `users.id` `ON DELETE SET NULL`, indexed (`ix_organizations_created_by_user_id`). The account that created the organization (migration `a5c2e8f1d3b7`; existing rows backfilled from their earliest Owner membership). Counted by the per-user organization cap (`MAX_ORGANIZATIONS_PER_USER`, default 5) used for the weekly AI job's fair-share order, and is the first choice for the organization's AI *owner of record*, whose monthly account budget the organization draws on (the creator while still an active Owner; otherwise the longest-standing active Owner - see docs/API.md, "AI limits"). Internal - not in the API response |
 | `created_at`, `updated_at` | timestamptz | |
 
 No `owner_id` column - ownership is represented via `Membership.role ==
-OWNER`, not a direct reference, matching the spec's own field list for
+OWNER`, not a direct reference (`created_by_user_id` records who
+created the organization, not who owns it now), matching the spec's own field list for
 Organization (Section 10.1) and avoiding a redundant pointer that could
 drift from the Membership table.
+
+### `organization_logos` (security report F4/F16, migration `3c9e5b7a1d42`)
+
+The organization's invoice logo, uploaded once and stored here so invoice
+PDFs never fetch a URL. One row per organization.
+
+| Column | Type | Notes |
+|---|---|---|
+| `organization_id` | UUID | PK, FK `organizations.id` ON DELETE CASCADE |
+| `content_type` | varchar(32) | `image/png` or `image/jpeg` (check constraint `ck_organization_logos_content_type_allowed`) - set by the server after decoding, never by the client |
+| `data` | bytea | the re-encoded image (metadata stripped, at most 800 px per side by default); deferred in the ORM |
+| `byte_size` | integer | `> 0` (check constraint) |
+| `width`, `height` | integer | of the stored image |
+| `sha256` | varchar(64) | of `data`; its first 16 hex digits version the logo URL for caching |
+| `created_at`, `updated_at` | timestamptz | |
+
+Written only by `app.organizations.logo` (upload validation: PNG/JPEG magic
+bytes, 1 MiB, 4096 px per side, 4,000,000 px; see docs/API.md).
 
 ### `memberships` (FD-012)
 

@@ -191,10 +191,23 @@ def test_owner_changes_a_role_and_it_is_logged(app, client, org):
         assert entry.metadata_ == {"from": "employee", "to": "manager"}
 
 
+def test_owner_can_grant_change_and_remove_the_accountant_role(client, org):
+    csrf = _login(client, OWNER)
+
+    assert _patch_member(client, csrf, org["id"], org["employee"], {"role": "accountant"}).status_code == 200
+    assert _patch_member(client, csrf, org["id"], org["accountant"], {"role": "employee"}).status_code == 200
+    assert _patch_member(client, csrf, org["id"], org["employee"], {"status": "inactive"}).status_code == 200
+
+
 def test_manager_reach_is_limited(client, org):
     csrf = _login(client, MANAGER)
 
-    assert _patch_member(client, csrf, org["id"], org["employee"], {"role": "accountant"}).status_code == 200
+    assert _patch_member(client, csrf, org["id"], org["employee"], {"role": "customer_support"}).status_code == 200
+    # Accountant is Owner-only (2026-12-25): can't grant it, and can't
+    # change or remove an existing Accountant.
+    assert _patch_member(client, csrf, org["id"], org["employee"], {"role": "accountant"}).status_code == 403
+    assert _patch_member(client, csrf, org["id"], org["accountant"], {"role": "employee"}).status_code == 403
+    assert _patch_member(client, csrf, org["id"], org["accountant"], {"status": "inactive"}).status_code == 403
     # Can't promote to manager, can't touch the owner, can't change self.
     assert _patch_member(client, csrf, org["id"], org["accountant"], {"role": "manager"}).status_code == 403
     assert _patch_member(client, csrf, org["id"], org["owner"], {"role": "employee"}).status_code == 403

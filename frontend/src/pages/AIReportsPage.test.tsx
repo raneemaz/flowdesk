@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
+import * as aiJobsApi from "@/api/aiJobs";
 import * as aiReportsApi from "@/api/aiReports";
 import * as authApi from "@/api/auth";
 import { ApiError } from "@/api/client";
@@ -11,6 +12,7 @@ import * as organizationsApi from "@/api/organizations";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { OrganizationProvider } from "@/contexts/OrganizationContext";
 import { AIReportsPage } from "@/pages/AIReportsPage";
+import type { AIJob } from "@/types/aiJob";
 import type { AIReportPublic } from "@/types/aiReport";
 import type { MembershipPublic, OrganizationPublic } from "@/types/organization";
 import type { UserPublic } from "@/types/user";
@@ -49,6 +51,26 @@ const REPORT: AIReportPublic = {
   provider: "anthropic",
   generated_at: "2026-01-12T06:00:00Z",
   created_at: "2026-01-12T06:00:00Z",
+  finance_redacted: false,
+  narrative_withheld: false,
+};
+
+const QUEUED_JOB: AIJob = {
+  id: "job-1",
+  kind: "ai_report",
+  status: "queued",
+  created_at: "2026-01-12T06:00:00Z",
+  started_at: null,
+  finished_at: null,
+  result: null,
+  error: null,
+};
+
+const FINISHED_JOB: AIJob = {
+  ...QUEUED_JOB,
+  status: "succeeded",
+  finished_at: "2026-01-12T06:00:20Z",
+  result: { report: REPORT },
 };
 
 function membership(role: MembershipPublic["role"] = "owner"): MembershipPublic {
@@ -136,7 +158,8 @@ describe("AIReportsPage", () => {
       reports: [],
       meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
     });
-    const generateSpy = vi.spyOn(aiReportsApi, "generateAIReport").mockResolvedValue(REPORT);
+    const startSpy = vi.spyOn(aiReportsApi, "startAIReportGeneration").mockResolvedValue(QUEUED_JOB);
+    const waitSpy = vi.spyOn(aiJobsApi, "waitForAIJob").mockResolvedValue(FINISHED_JOB);
     const user = userEvent.setup();
 
     renderPage();
@@ -146,8 +169,9 @@ describe("AIReportsPage", () => {
     await user.click(screen.getByRole("button", { name: "Generate" }));
 
     await waitFor(() =>
-      expect(generateSpy).toHaveBeenCalledWith("org-1", { period: "last_7_days", period_start: undefined, period_end: undefined }, "csrf-abc"),
+      expect(startSpy).toHaveBeenCalledWith("org-1", { period: "last_7_days", period_start: undefined, period_end: undefined }, "csrf-abc"),
     );
+    await waitFor(() => expect(waitSpy).toHaveBeenCalledWith("org-1", QUEUED_JOB));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
@@ -157,7 +181,8 @@ describe("AIReportsPage", () => {
       reports: [],
       meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
     });
-    vi.spyOn(aiReportsApi, "generateAIReport").mockRejectedValue(
+    vi.spyOn(aiReportsApi, "startAIReportGeneration").mockResolvedValue(QUEUED_JOB);
+    vi.spyOn(aiJobsApi, "waitForAIJob").mockRejectedValue(
       new ApiError(502, "AI_GENERATION_FAILED", "The AI report could not be generated.", {}),
     );
     const user = userEvent.setup();
@@ -169,5 +194,29 @@ describe("AIReportsPage", () => {
     await user.click(screen.getByRole("button", { name: "Generate" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("The AI report could not be generated.");
+  });
+
+  it("shows a refusal from the server before any job is queued", async () => {
+    mockAuthenticated();
+    vi.spyOn(aiReportsApi, "listAIReports").mockResolvedValue({
+      reports: [],
+      meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
+    });
+    vi.spyOn(aiReportsApi, "startAIReportGeneration").mockRejectedValue(
+      new ApiError(429, "AI_BUDGET_EXHAUSTED", "This organization has used all of its AI allowance for this month.", {
+        scope: "organization",
+      }),
+    );
+    const waitSpy = vi.spyOn(aiJobsApi, "waitForAIJob");
+    const user = userEvent.setup();
+
+    renderPage();
+    await screen.findByText(/No AI reports yet/);
+
+    await user.click(screen.getByRole("button", { name: "Generate now" }));
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("used all of its AI allowance");
+    expect(waitSpy).not.toHaveBeenCalled();
   });
 });

@@ -162,6 +162,50 @@ def test_logout_actually_destroys_the_session(client):
     assert second_logout.status_code == 401
 
 
+def test_csrf_token_endpoint_returns_the_sessions_token(client):
+    _register(client)
+    csrf_token = _login(client).get_json()["data"]["csrf_token"]
+
+    response = client.get("/api/v1/auth/csrf-token")
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["csrf_token"] == csrf_token
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_csrf_token_endpoint_is_not_readable_by_another_origin(client):
+    """A cross-site page can make the browser send this request with the
+    session cookie, but CORS must not let it read the token back."""
+    _register(client)
+    _login(client)
+
+    response = client.get("/api/v1/auth/csrf-token", headers={"Origin": "http://203.0.113.7"})
+
+    assert "Access-Control-Allow-Origin" not in response.headers
+
+
+def test_csrf_token_endpoint_requires_a_session(client):
+    response = client.get("/api/v1/auth/csrf-token")
+
+    assert response.status_code == 401
+    assert response.get_json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+def test_a_client_without_the_login_token_can_still_end_the_session(client):
+    """A browser tab that didn't make the login (a new tab, or any tab
+    after a browser restart) has no copy of the login response's token.
+    It must still be able to log out, or the session outlives the user's
+    sign-out for its full lifetime."""
+    _register(client)
+    _login(client)  # the response, and its token, are deliberately dropped
+
+    csrf_token = client.get("/api/v1/auth/csrf-token").get_json()["data"]["csrf_token"]
+    logout_response = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf_token})
+
+    assert logout_response.status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
 def test_each_login_issues_a_fresh_csrf_token(client):
     _register(client)
     first = _login(client).get_json()["data"]["csrf_token"]
@@ -186,3 +230,29 @@ def test_login_rotates_the_session_id_preventing_fixation(client):
     new_cookie = client.get_cookie("session")
     assert new_cookie is not None
     assert new_cookie.value != "attacker-planted-session-id"
+
+
+def test_login_over_a_live_session_cookie_still_rotates_the_session_id(client, app):
+    """The fixation case that matters: the planted cookie names a *live*
+    session (e.g. the attacker's own, still stored server-side), not an
+    unknown ID that open_session would discard anyway. Logging in on top
+    of it must still issue a new ID, and the old ID must stop working."""
+    _register(client, email="attacker@example.com")
+    _register(client, email="victim@example.com")
+    assert _login(client, email="attacker@example.com").status_code == 200
+    planted_sid = client.get_cookie("session").value
+
+    response = _login(client, email="victim@example.com")
+
+    assert response.status_code == 200
+    new_sid = client.get_cookie("session").value
+    assert new_sid != planted_sid
+    me = client.get("/api/v1/auth/me")
+    assert me.status_code == 200
+    assert me.get_json()["data"]["email"] == "victim@example.com"
+
+    attacker = app.test_client()
+    attacker.set_cookie("session", planted_sid)
+    stale = attacker.get("/api/v1/auth/me")
+    assert stale.status_code == 401
+    assert stale.get_json()["error"]["code"] == "UNAUTHENTICATED"

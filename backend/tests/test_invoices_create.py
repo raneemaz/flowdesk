@@ -207,6 +207,69 @@ def test_create_rejects_a_zero_or_negative_quantity(client, app):
     assert response.status_code == 422
 
 
+
+@pytest.mark.parametrize(
+    "line_item, field",
+    [
+        # More decimals than the column keeps: 0.001 would be stored as
+        # quantity 0.00 while the total was computed from 0.001.
+        ({"description": "Widget", "quantity": "0.001", "unit_price": "1000.00"}, "quantity"),
+        ({"description": "Widget", "quantity": "1", "unit_price": "5.005"}, "unit_price"),
+        ({"description": "Widget", "quantity": "1", "unit_price": "5.00", "tax_rate": "7.125"}, "tax_rate"),
+        # More digits than the column holds.
+        ({"description": "Widget", "quantity": "100000000", "unit_price": "1.00"}, "quantity"),
+        ({"description": "Widget", "quantity": "1", "unit_price": "10000000000.00"}, "unit_price"),
+    ],
+)
+def test_create_rejects_quantities_and_prices_the_columns_cannot_hold(client, app, line_item, field):
+    csrf_token = _register_and_login(client, "owner-precision@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(client, csrf_token, org["id"], customer_id=customer_id, line_items=[line_item])
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["code"] == "VALIDATION_ERROR"
+    assert any(field in key for key in response.get_json()["error"]["details"])
+
+
+def test_create_accepts_fractional_quantities_to_two_decimals(client, app):
+    csrf_token = _register_and_login(client, "owner-fraction@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(
+        client,
+        csrf_token,
+        org["id"],
+        customer_id=customer_id,
+        line_items=[{"description": "Consulting", "quantity": "1.50", "unit_price": "100.00"}],
+    )
+
+    assert response.status_code == 201
+    assert response.get_json()["data"]["total"] == "150.00"
+
+
+def test_create_rejects_a_line_total_too_large_to_store(client, app):
+    """Each input fits its column but the product doesn't: a 422, not a
+    database overflow (500)."""
+    csrf_token = _register_and_login(client, "owner-overflow@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(
+        client,
+        csrf_token,
+        org["id"],
+        customer_id=customer_id,
+        line_items=[{"description": "Widget", "quantity": "99999999.99", "unit_price": "9999999999.99"}],
+    )
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["code"] == "AMOUNT_TOO_LARGE"
+    with app.app_context():
+        assert db.session.query(Invoice).count() == 0
+
 def test_create_normalizes_currency_to_uppercase(client, app):
     csrf_token = _register_and_login(client, "owner7@example.com")
     org = _create_org(client, csrf_token)

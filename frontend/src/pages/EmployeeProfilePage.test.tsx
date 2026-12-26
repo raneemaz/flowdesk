@@ -141,6 +141,45 @@ describe("EmployeeProfilePage", () => {
     expect(await screen.findByText("Profile updated.")).toBeInTheDocument();
   });
 
+  it("lets a Manager edit an Accountant's profile without the employment status", async () => {
+    mockAuthenticated("manager");
+    vi.spyOn(employeesApi, "getEmployee").mockResolvedValue({ ...EMPLOYEE_FULL, role: "accountant" });
+    vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+    vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({
+      employees: [EMPLOYEE_FULL],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    const updateSpy = vi.spyOn(employeesApi, "updateEmployeeProfile").mockResolvedValue({
+      id: "p1",
+      organization_id: "org-1",
+      membership_id: "m2",
+      department_id: null,
+      manager_membership_id: null,
+      job_title: null,
+      status: "active",
+      created_at: "now",
+    });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Edit profile" }));
+
+    // Suspending an Accountant is Owner-only.
+    expect(screen.queryByLabelText("Employment status")).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Job title"));
+    await user.selectOptions(screen.getByLabelText("Department"), "No department");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(
+        "org-1",
+        "m2",
+        { job_title: null, department_id: null, manager_membership_id: null },
+        "csrf-abc",
+      ),
+    );
+  });
+
   it("surfaces a backend validation error from the PATCH", async () => {
     mockAuthenticated("owner");
     vi.spyOn(employeesApi, "getEmployee").mockResolvedValue(EMPLOYEE_FULL);

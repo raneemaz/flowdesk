@@ -19,6 +19,11 @@ export function canViewDepartmentAnalytics(viewerRole: MembershipRole): boolean 
   return viewerRole === "owner" || viewerRole === "manager";
 }
 
+// Mirrors FINANCIAL_REPORTS_VIEW (spec Section 35 #9): only Owner and
+// Accountant see finance analytics. Manager has full ANALYTICS_VIEW but
+// gets a 403 from .../analytics/finance and null money totals from
+// .../analytics/overview, so the finance section and the overview's
+// Invoiced/Collected cards are hidden for them.
 export function canViewFinancialAnalytics(viewerRole: MembershipRole): boolean {
   return viewerRole === "owner" || viewerRole === "accountant";
 }

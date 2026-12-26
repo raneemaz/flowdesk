@@ -10,9 +10,12 @@ specific contract on top of this.
 
 **`AnthropicProvider` is the one real implementation** - resolving
 Section 35 open decision #12 ("AI provider, budget limits, privacy
-terms, and model selection") as: Anthropic's Messages API, no hard
-per-report budget cap beyond a bounded `max_tokens` + a request
-timeout (enforced by `complete_with_retries` below), and - per
+terms, and model selection") as: Anthropic's Messages API, a bounded
+`max_tokens` + a request timeout per call (enforced by
+`complete_with_retries` below and by `_send_anthropic_request`'s
+whole-attempt deadline), monthly per-organization and deployment-wide
+call budgets (`app.ai.limits`, decided later by the product owner),
+and - per
 `app.ai.service`'s own contract - the provider never receives
 anything but an already-computed metrics snapshot, never raw
 database access or another organization's data.
@@ -57,6 +60,7 @@ needed."""
 
 import abc
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -64,6 +68,13 @@ from dataclasses import dataclass
 
 _ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_API_VERSION = "2023-06-01"
+# A Messages API reply for max_tokens in the low thousands is a few KB;
+# anything near this is not a reply we asked for.
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_READ_CHUNK_BYTES = 65536
+# Indirection so tests can drive the per-attempt deadline without
+# patching the global time module.
+_clock = time.monotonic
 
 
 class AIProviderError(Exception):
@@ -80,6 +91,19 @@ class AIProviderRateLimitError(AIProviderError):
 
 class AIProviderUnavailableError(AIProviderError):
     """Retryable - the provider's own infrastructure failed (5xx) or was unreachable."""
+
+
+class AIProviderConnectionError(AIProviderUnavailableError):
+    """Retryable - the request never left this server (DNS failure or
+    connection refused), so nothing was sent to, or billed by, the
+    provider. `app.ai.limits.MeteredProvider` refunds the budget unit it
+    reserved for such an attempt."""
+
+
+class AIDeadlineExceededError(AIProviderError):
+    """Never retryable - the caller's overall time limit for this AI
+    request (every round, retry and read together) ran out.
+    Deliberately not an `AIProviderTimeoutError`, which is retried."""
 
 
 class AIProviderAuthenticationError(AIProviderError):
@@ -202,6 +226,7 @@ def _send_anthropic_request(api_key: str, payload: dict, timeout_seconds: float)
     call - same dependency-injection convention
     `app.email.client.send_email`'s own `send_email_fn` parameter
     already established for SMTP."""
+    deadline = _clock() + timeout_seconds
     data = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         _ANTHROPIC_API_URL,
@@ -215,7 +240,7 @@ def _send_anthropic_request(api_key: str, payload: dict, timeout_seconds: float)
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
-            return json.loads(response.read().decode("utf-8"))
+            return json.loads(_read_body_before(response, deadline).decode("utf-8"))
     except TimeoutError as exc:
         raise AIProviderTimeoutError(f"Anthropic API request timed out: {exc}") from exc
     except urllib.error.HTTPError as exc:
@@ -230,9 +255,48 @@ def _send_anthropic_request(api_key: str, payload: dict, timeout_seconds: float)
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError) or "timed out" in str(exc.reason).lower():
             raise AIProviderTimeoutError(f"Anthropic API request timed out: {exc}") from exc
+        if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+            raise AIProviderConnectionError(f"Could not reach the Anthropic API: {exc}") from exc
         raise AIProviderUnavailableError(f"Could not reach the Anthropic API: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise AIProviderResponseError(f"Anthropic API returned non-JSON content: {exc}") from exc
+
+
+def _read_body_before(response, deadline: float) -> bytes:
+    """Reads the reply in chunks so the attempt's whole wall-clock time,
+    not just each socket operation, stays within `timeout_seconds`:
+    before every read the socket timeout is lowered to the time left,
+    and each `read1` returns after one socket read. Also caps the size
+    of the reply (F11: a slow or oversized reply must not hold a
+    worker past the caller's deadline)."""
+    chunks: list[bytes] = []
+    total = 0
+    read = getattr(response, "read1", None) or response.read
+    while True:
+        remaining = deadline - _clock()
+        if remaining <= 0:
+            raise AIProviderTimeoutError("Anthropic API reply did not finish within the time limit.")
+        _lower_socket_timeout(response, remaining)
+        chunk = read(_READ_CHUNK_BYTES)
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > _MAX_RESPONSE_BYTES:
+            raise AIProviderResponseError("Anthropic API reply was larger than expected.")
+        chunks.append(chunk)
+
+
+def _lower_socket_timeout(response, seconds: float) -> None:
+    """Best effort: `http.client.HTTPResponse.fp` is the socket's buffered
+    reader. If the socket can't be reached this way the timeout given to
+    `urlopen` (never more than the time left) still applies per read."""
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is None:
+        return
+    try:
+        sock.settimeout(max(seconds, 0.01))
+    except OSError:
+        pass
 
 
 class AnthropicProvider(AIProvider):

@@ -28,6 +28,18 @@ Every call site is responsible for passing only safe, descriptive
 raw token, or full request body. See `app.models.activity.ActivityLog`'s
 own docstring for why this is a calling discipline, not a runtime-
 enforced filter.
+
+**Money amounts are withheld per viewer** (spec Section 35 #9: finance
+figures are Owner/Accountant only). `public_activity_dict` drops the
+money keys in `_MONEY_METADATA_KEYS` (today `invoice_created.total` and
+`payment_recorded.amount`) from `metadata` for a viewer without
+`FINANCIAL_REPORTS_VIEW` - in practice a Manager, the only such role
+whose `ACTIVITY_HISTORY_VIEW` reaches invoice/payment entries. The
+entries themselves stay visible: that an invoice was created or a
+payment recorded, by whom and when, is operational activity a Manager
+already sees, and keeping them avoids gaps in the feed and in its
+pagination totals. A future call site that logs a new money field must
+add its key to `_MONEY_METADATA_KEYS`.
 """
 
 import uuid
@@ -46,6 +58,12 @@ from app.authz.permissions import PermissionScope
 # PermissionScope) isn't enough to know which filter applies; the
 # caller's actual role disambiguates it.
 _FINANCIAL_ENTITY_TYPES = ("invoice", "payment")
+# Metadata keys that carry money, stripped for viewers without
+# FINANCIAL_REPORTS_VIEW (see module docstring). Applied to every entry,
+# whatever its entity type.
+_MONEY_METADATA_KEYS = frozenset(
+    {"total", "amount", "subtotal", "tax_amount", "discount_amount", "amount_paid", "balance_due"}
+)
 _CUSTOMER_ENTITY_TYPES = ("customer", "customer_request")
 
 
@@ -73,6 +91,23 @@ def log_activity(
     )
     db.session.add(entry)
     return entry
+
+
+def public_activity_dict(entry: ActivityLog, *, include_finance: bool) -> dict:
+    """The one serializer activity responses use. `include_finance`
+    must be `can_view_financial_reports(<caller's own membership
+    role>)` and has no default. Adds `amounts_hidden: true` when a money
+    key was actually removed, so a client can say so rather than show
+    a blank."""
+    data = entry.to_public_dict()
+    data["amounts_hidden"] = False
+    metadata = data.get("metadata")
+    if not include_finance and isinstance(metadata, dict):
+        hidden = [key for key in metadata if key in _MONEY_METADATA_KEYS]
+        if hidden:
+            data["metadata"] = {key: value for key, value in metadata.items() if key not in _MONEY_METADATA_KEYS}
+            data["amounts_hidden"] = True
+    return data
 
 
 def list_activity(

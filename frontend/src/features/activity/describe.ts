@@ -69,6 +69,9 @@ export function describeActivity(entry: ActivityLogPublic, nameOf: (membershipId
       return { text: `${actor} deleted ${named("request", meta.title)}`, link: null };
     case "request_resolved":
       return { text: `${actor} resolved ${named("request", meta.title)}`, link };
+    // Amounts (meta.total / meta.amount) are omitted by the backend for
+    // roles without financial-report access; the sentence then simply
+    // leaves the amount out, as payment_recorded below already does.
     case "invoice_created":
       return { text: `${actor} created invoice ${str(meta.invoice_number) ?? ""}`.trimEnd(), link };
     case "payment_recorded":

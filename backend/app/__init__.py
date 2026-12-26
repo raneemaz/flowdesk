@@ -2,10 +2,11 @@
 import os
 
 from flask import Flask, request
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.activity.routes import activity_bp
+from app.auth.guards import clear_revoked_session
 from app.ai_assistant.routes import ai_assistant_bp
+from app.ai_jobs.routes import ai_jobs_bp
 from app.ai_reports.routes import ai_reports_bp
 from app.analytics.routes import analytics_bp
 from app.auth.routes import auth_bp
@@ -23,6 +24,7 @@ from app.invoices.routes import invoices_bp
 from app.notifications.routes import notifications_bp
 from app.organizations.routes import organizations_bp
 from app.payments.routes import payments_bp
+from app.proxy import TrustedProxyMiddleware, validate_proxy_settings
 from app.tasks.routes import tasks_bp
 
 # Importing app.models registers every model's table on db.metadata, so
@@ -62,18 +64,57 @@ def create_app(config_name=None):
     if config_name == "production" and not os.environ.get("FRONTEND_ORIGIN"):
         raise RuntimeError("FRONTEND_ORIGIN must be set in the environment for production (CORS).")
 
+    # Section 35 open decision #3/#13 (decided): Cloudflare Turnstile is
+    # required in production for sign-up and login, and is what the
+    # per-account login challenge (F22) is solved with.
+    if config_name == "production" and not (app.config["TURNSTILE_SECRET"] and app.config["TURNSTILE_HOSTNAMES"]):
+        raise RuntimeError(
+            "TURNSTILE_SECRET and TURNSTILE_HOSTNAMES must be set in the environment for production "
+            "(bot check on sign-up and login)."
+        )
+    # The per-account login challenge (F22) must cost more than the base
+    # check: a separate Managed widget with its own secret.
+    if config_name == "production" and (
+        not app.config["TURNSTILE_CHALLENGE_SECRET"]
+        or app.config["TURNSTILE_CHALLENGE_SECRET"] == app.config["TURNSTILE_SECRET"]
+    ):
+        raise RuntimeError(
+            "TURNSTILE_CHALLENGE_SECRET must be set for production, to the secret of a separate Managed "
+            "Turnstile widget (not the same as TURNSTILE_SECRET)."
+        )
+    # Section 35 open decision #2 (decided): email verification is
+    # required before an account can be used.
+    if config_name == "production" and not app.config["EMAIL_VERIFICATION_REQUIRED"]:
+        raise RuntimeError("EMAIL_VERIFICATION_REQUIRED cannot be turned off in production.")
+
     # Behind Render's (and optionally Cloudflare's) proxy, request.remote_addr
     # is the proxy, not the visitor - so every caller would share one rate-
     # limit bucket. Trust X-Forwarded-For/-Proto for exactly the number of
-    # proxies in front of the app (TRUSTED_PROXY_HOPS), never more: a value
-    # higher than the real hop count would let a client spoof its own IP.
+    # proxies in front of the app (TRUSTED_PROXY_HOPS), never more, and -
+    # with Cloudflare in front - only on requests carrying the secret
+    # header Cloudflare adds (app/proxy.py, F10).
     hops = app.config["TRUSTED_PROXY_HOPS"]
-    if hops:
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops)
+    proxy_secret = app.config["TRUSTED_PROXY_SECRET"]
+    validate_proxy_settings(config_name, hops, proxy_secret)
+    if config_name == "production" and hops == 0:
+        app.logger.warning(
+            "TRUSTED_PROXY_HOPS is 0 in production: if the app runs behind a proxy (Render, Cloudflare), "
+            "every client will look like the proxy's address, so the per-IP rate limits and the login "
+            "backoff collapse into one shared bucket for everyone. Set TRUSTED_PROXY_HOPS to the number "
+            "of proxies in front of the app."
+        )
+    if hops or proxy_secret:
+        app.wsgi_app = TrustedProxyMiddleware(
+            app.wsgi_app, hops=hops, secret=proxy_secret, header_name=app.config["TRUSTED_PROXY_SECRET_HEADER"]
+        )
 
     db.init_app(app)
     migrate.init_app(app, db)
     sess.init_app(app)
+    # F24: before anything else on every request (health included),
+    # empty a session that was ended for good, so a copy a late
+    # in-flight request wrote back is deleted instead of re-saved.
+    app.before_request(clear_revoked_session)
     limiter.init_app(app)
     cors.init_app(
         app,
@@ -122,6 +163,7 @@ def register_blueprints(app):
     app.register_blueprint(analytics_bp, url_prefix=API_PREFIX)
     app.register_blueprint(ai_reports_bp, url_prefix=API_PREFIX)
     app.register_blueprint(ai_assistant_bp, url_prefix=API_PREFIX)
+    app.register_blueprint(ai_jobs_bp, url_prefix=API_PREFIX)
     app.register_blueprint(notifications_bp, url_prefix=API_PREFIX)
     app.register_blueprint(health_bp, url_prefix=API_PREFIX)
     # The interactive docs map every endpoint - handy in development, but

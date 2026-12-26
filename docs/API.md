@@ -111,6 +111,10 @@ version:
   just a client-side cookie deletion — a copied/stolen session cookie
   stops working the instant logout is called, which is the whole point
   of choosing server-side over client-side sessions).
+- `GET /auth/csrf-token` returns the session's CSRF token again, so a
+  browser tab without the login response's copy (opened after login, or
+  after a browser restart) can still log out. Only the frontend origin
+  may read it (CORS).
 - Login/register themselves are **not** CSRF-protected — no session
   exists yet at that point to protect.
 - On login, the session ID is rotated (not just its contents) to prevent
@@ -122,28 +126,180 @@ version:
   attempt.
 - `POST /auth/login` and `POST /auth/register` are rate-limited per IP
   (FD-064, Section 13's security checklist) — 10/minute and 5/hour
-  respectively — returning `429 TOO_MANY_REQUESTS` once exceeded.
-  Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to the number of
-  proxies in front of the app (1 on Render) so "per IP" means the
-  visitor's address, not the proxy's.
+  respectively — returning `429 TOO_MANY_REQUESTS` once exceeded
+  (`POST /auth/verify-email` and `POST /auth/reset-password`: 10/minute
+  and 50/hour; the two `…/lookup` routes: 30/minute and 200/hour;
+  `POST /auth/resend-verification`: 3/hour;
+  `POST /auth/request-password-reset`: 5/hour). IPv6 clients are counted
+  per /64 network. Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to
+  the number of proxies in front of the app (1 on Render, 2 with
+  Cloudflare in front) so "per IP" means the visitor's address, not the
+  proxy's. With Cloudflare in front, `TRUSTED_PROXY_SECRET` is required
+  in production: Cloudflare adds it as a header to every request, and
+  the backend refuses any request without it (`403
+  ORIGIN_NOT_ALLOWED`, health check excepted), so nobody can call the
+  origin directly and choose their own client IP (`backend/app/proxy.py`).
+  `TRUSTED_PROXY_HOPS` must equal the number of proxies that each append
+  to `X-Forwarded-For`: 2 for Cloudflare → Render; 1 is valid only when
+  Cloudflare connects straight to the app. Too high would trust an entry
+  the client wrote; too low only makes visitors look like the proxy.
+- **Bot check (Section 35 open decision #3/#13).** Cloudflare Turnstile
+  is required in production (the app refuses to start without
+  `TURNSTILE_SECRET`/`TURNSTILE_HOSTNAMES`); optional in development and
+  tests. Sign-up, login, resend-verification and request-password-reset
+  carry a `turnstile_token` solved for the `signup`, `login`,
+  `resend-verification` and `password-reset` actions; a failed check is
+  `403 BOT_CHECK_FAILED`. Create this base widget as Invisible /
+  Non-interactive in Cloudflare.
+- **Login challenge.** After `LOGIN_CHALLENGE_THRESHOLD` (5) failed
+  logins for one email within `LOGIN_CHALLENGE_WINDOW_SECONDS` (15
+  minutes) — counted per normalised email across all IPs, for known and
+  unknown emails alike — every login for that email needs a token from a
+  separate challenge widget (below). In addition, a **backoff per (email,
+  client network)** (IPv4 address or IPv6 /64): once one network has 5
+  failures for the email, its next attempts must wait
+  `LOGIN_BACKOFF_BASE_SECONDS` (1) × 2^(its failures − threshold) after
+  its own previous failure, never more than `LOGIN_BACKOFF_MAX_SECONDS`
+  (30), or get `429 LOGIN_TOO_SOON` with a `Retry-After` header (and
+  `details.retry_after`); a too-early attempt isn't counted and its
+  password isn't checked. Failures from other networks never delay a
+  network, so nobody on another network can keep the owner waiting;
+  guessing spread over many networks is slowed by the per-email challenge
+  instead. Residual: people behind one shared address (NAT, carrier-grade
+  NAT, office or café Wi-Fi) are one network, so someone there can delay
+  the owner by up to 30 seconds per attempt; the owner can switch network
+  (e.g. mobile data) to avoid it.
+
+  The challenge widget (action `login-challenge`) is created as
+  **Managed** in Cloudflare so it can make the visitor interact — it
+  costs more than the invisible base check. Its tokens are redeemed only
+  with `TURNSTILE_CHALLENGE_SECRET` (required in production, and
+  different from `TURNSTILE_SECRET`; frontend
+  `VITE_TURNSTILE_CHALLENGE_SITE_KEY`). Without one the login gets `403
+  LOGIN_CHALLENGE_REQUIRED` before the password is checked, and the
+  frontend shows the challenge widget.
+
+  The window restarts with each failure and a successful login doesn't
+  reset it. Never a lockout: the right password plus a solved challenge
+  always signs in (a network that itself failed repeatedly waits at most
+  30 seconds). Active whenever Turnstile is configured.
+- **Deploying the password-fingerprint check signs everyone out once.**
+  Every session stores a fingerprint of the account's password hash
+  (`pw_fp`), checked on every authenticated request. Sessions created by a
+  build without that check carry none, so the first deployment that adds
+  it answers their next request with `401 UNAUTHENTICATED` and every user
+  logs in again. (Later releases that keep the same fingerprint don't sign
+  anyone out; a release that changes how the fingerprint is computed
+  would, again.)
 - Changing the password (`POST /auth/change-password`) signs out every
   other session for that account; the session that made the change
   stays signed in. Any other session's next request gets
-  `401 UNAUTHENTICATED`.
+  `401 UNAUTHENTICATED`. Each session may submit at most
+  `CHANGE_PASSWORD_MAX_WRONG_PER_SESSION` (5) wrong current passwords:
+  the last one allowed ends that session for good (`401
+  SESSION_ENDED`; the account's email is told). The count and the
+  "ended" marker live in Redis, outside the session data. The marker is
+  checked before every request (health check included), which empties a
+  copy that a slower concurrent request wrote back, and it outlives both
+  the session data and the count. It is per session, never per account —
+  the owner can always log in fresh and change the password.
+- **Password reset.** `POST /auth/request-password-reset {"email"}`
+  always answers `202`; the address gets a reset link
+  (`<FRONTEND_ORIGIN>/reset-password#token=…`, single use, valid
+  `PASSWORD_RESET_TOKEN_MINUTES`, 60) if it has an account, or a fixed
+  "no account with this address" note otherwise. While a link is valid,
+  asking again re-sends the same link. `POST /auth/reset-password
+  {"token", "new_password"}` sets the password (`200 {"data":
+  {"email"}}`; `400 INVALID_RESET_LINK`), marks the address verified,
+  emails a notice, and ends **every** session of the account (each
+  session's password fingerprint stops matching, checked on every
+  authenticated request).
 - The metered AI endpoints (`POST .../ai-assistant/ask` and
   `POST .../ai-reports/generate`) are rate-limited per account —
   20/hour and 100/day, and 10/hour and 30/day by default
   (`AI_ASK_RATE_LIMIT`, `AI_REPORT_RATE_LIMIT`) — returning
   `429 TOO_MANY_REQUESTS` once exceeded. Only callers who pass the
-  permission check are counted.
+  permission check are counted. Both answer `202` with an AI job that
+  runs on the Celery worker (poll `GET .../ai-jobs/{job_id}`), and are
+  also subject to the AI budgets, in-flight limits and deadline
+  described under "AI limits" in the AI Reporting Service section
+  (`429 AI_REQUEST_IN_PROGRESS`, `429 AI_BUDGET_EXHAUSTED`,
+  `503 AI_LIMITS_UNAVAILABLE`).
+- `POST /organizations/{organization_id}/invitations` is rate-limited
+  per inviter, per organization and per organization+recipient (see
+  Invitations below); `POST /organizations` is capped at 5
+  organizations created per user (`403 ORGANIZATION_LIMIT_REACHED`).
 - Every API response carries `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
   and `Cache-Control: no-store` (plus HSTS over HTTPS).
 
-**Registration (FD-009) does not start a session.** `POST /auth/register`
-only creates the `User` row and returns it; the caller must then call
-login separately. This is a deliberate reading of the backlog's
+**Email verification (Section 35 open decision #2: required before
+use) — email-first.** `POST /auth/register {"email"}` takes only the
+address (sending `name` or `password` is `422`; they are accepted only by
+the test suite, which runs with verification off) and always answers
+`202 {"message": "Check your email to finish creating your account.",
+"data": null}` — the same for new and already-registered addresses, so it
+never reveals which emails have accounts. A new address is emailed a
+single-use link (`<FRONTEND_ORIGIN>/verify-email#token=…`, valid
+`EMAIL_VERIFICATION_TOKEN_HOURS`, 24); an address that already has an
+account gets a fixed "you already have an account" notice instead.
+`POST /auth/verify-email {"token", "name", "password"}` — the name and
+password are chosen now, by whoever opened the link — creates the
+account (`200 {"data": {"email"}}`); an unknown, used or expired link,
+or an address that already has an account, is `400
+INVALID_VERIFICATION_LINK`. `POST /auth/resend-verification {"email"}`
+is the same as signing up again and always answers `202`.
+
+**The link pages show which address the link is for.** Before showing
+any form, `/verify-email` calls `POST /auth/verify-email/lookup
+{"token"}` and `/reset-password` calls `POST /auth/reset-password/lookup
+{"token"}`. Each answers `200 {"data": {"email"}}` with the full address
+for a link that would still work, and otherwise exactly the error the
+confirm/reset call would give (`400 INVALID_VERIFICATION_LINK` /
+`400 INVALID_RESET_LINK`, the same body for unknown, used and expired
+tokens). Both are read-only. The page shows "You're creating a FlowDesk
+account for <address>" (or "…a new password for the FlowDesk account
+<address>") and "Not your address? Don't continue." This stops a link to
+the sender's own address being forwarded as an "invitation": the
+recipient would otherwise set a password on an account its real inbox
+owner can take back with a password reset. The address is looked up on
+the server by the token rather than carried in the link, because whoever
+forwards a link could edit a display value inside it. The full address is
+shown because whoever holds a valid link already holds that inbox's mail.
+
+There is one pending sign-up per address. While its link is valid, every
+further sign-up or resend for that address — by anyone — re-sends the
+**same** link rather than minting a new one (the token is derived from a
+stored random seed with `SECRET_KEY`; only its SHA-256 is stored for
+lookup). Emails contain fixed wording only, never text a requester typed.
+Sign-up and resend together send at most
+`VERIFICATION_EMAILS_PER_ADDRESS_PER_IP_PER_HOUR` (3) emails to one
+address per hour from one client network (IPv4 address or IPv6 /64), and
+`VERIFICATION_EMAILS_PER_ADDRESS_PER_HOUR` (10) from everyone together;
+over a cap nothing is sent and the response is unchanged. Password-reset
+emails are counted separately.
+
+Reclaim policy: nothing is reserved until the link is confirmed, and
+every link that reaches an inbox is one the inbox's owner can use — the
+password is chosen when confirming. So someone who asks for a sign-up
+with another person's address can neither take it over nor block its
+owner: however often they ask, the owner's inbox holds the same valid
+link, and confirming is not capped per address. Unconfirmed sign-ups
+(`pending_registrations`, see `docs/DATABASE.md`) expire 24 hours after
+the link was first issued; re-sending repeats the same link with its
+original expiry, and every email states the link's actual remaining
+validity (the same goes for password-reset links, 60 minutes).
+Accounts that existed before verification was introduced are treated as
+verified; if someone created one of those with another person's address,
+the address's owner reclaims it with **password reset**: the link goes
+only to the inbox, and resetting signs out every session of the account.
+Inviting an existing account still requires that account to log in with
+the invited email, so only confirmed addresses can accept invitations.
+
+**Registration (FD-009) does not start a session.** Neither sign-up nor
+confirmation logs the user in; the caller must then call login
+separately. This is a deliberate reading of the backlog's
 dependency map over FR-001's prose — FR-001 describes registration as
 atomically creating a business workspace too, but FD-013 (organization
 creation) depends on FD-010 (login), meaning organization creation is
@@ -205,15 +361,18 @@ direction):
 | View operational analytics | Full | Full | Own⁶ | Limited⁷ | Limited⁸ |
 | View activity history | Full | Full | Own⁹ | Limited¹⁰ | Limited¹⁰ |
 
-1. Manager may edit `logo`/`email`/`phone`/`address`/`date_format` but
+1. Manager may edit (upload/remove) the logo and `email`/`phone`/`address`/`date_format` but
    never `name`/`slug`/`currency`/`timezone`, and can never delete the
    org or transfer ownership - those are identity/financial-impacting
    fields reserved for the Owner.
 2. Manager may invite members and assign/change roles only among
-   Employee/Accountant/CustomerSupport, and only for a target whose
-   *current* role is also one of those three - can never touch an
-   Owner or another Manager, and can never promote anyone to Owner or
-   Manager. See `can_assign_role()`.
+   Employee/CustomerSupport, and only for a target whose *current* role
+   is also one of those two - can never touch an Owner, another Manager
+   or an Accountant, and can never promote anyone to Owner, Manager or
+   Accountant. See `can_assign_role()`. Accountant is Owner-only since
+   2026-12-25 (spec Section 35 #9): it carries full financial access.
+   The current-role check also makes removing/restoring an Accountant's
+   access Owner-only.
 3. Name, role, and status of other active members only - never another
    member's email/phone/other contact details (reserved for
    Owner/Manager).
@@ -225,6 +384,11 @@ direction):
 6. Personal productivity analytics only (e.g. "my tasks this week"),
    never an org-wide dashboard.
 7. The financial analytics subset (revenue, invoices, payments trends).
+   Finance analytics (`/analytics/finance` and its export, and the
+   money fields of `/analytics/overview`) additionally require
+   **View financial reports**, so only Owner and Accountant see them
+   (spec Section 35 #9). A Manager keeps every other analytics
+   category and AI Reports.
 8. The customer/request analytics subset (volume, resolution time).
 9. Activity entries about the employee's own actions/records only.
 10. Accountant: activity tied to invoices/payments/financial records.
@@ -239,6 +403,8 @@ direction):
     whose role is Employee/Accountant/CustomerSupport, never an Owner's
     or another Manager's profile - including their own, since Manager
     is never in that target set. See `can_manage_employee_profile()`.
+    Changing an Accountant's employment `status` is Owner-only (see
+    `can_change_employee_status()`).
     Owner's `full` scope has no such restriction, including self-edit -
     unlike a role change, editing these fields grants no extra system
     access, so there's no self-escalation risk to guard against.
@@ -302,7 +468,7 @@ scope).
 
 - `POST /organizations/{organization_id}/invitations` - create and
   email an invitation. Requires `MEMBERSHIP_MANAGE` (Owner: any role;
-  Manager: only Employee/Accountant/CustomerSupport). `422` on an
+  Manager: only Employee/CustomerSupport). `422` on an
   unknown role or extra fields; `409 ALREADY_A_MEMBER` if the email
   already has an active membership in this org; `409
   INVITATION_ALREADY_PENDING` if an unexpired, unaccepted,
@@ -312,6 +478,38 @@ scope).
   rolls back the invitation row (Section 14's "a failed [external] call
   must never corrupt business data," applied to email instead of the AI
   provider it was written for).
+  **Rate limits** (security finding F3), `429 TOO_MANY_REQUESTS` once
+  reached; only invitations actually created (`201`) are counted, and
+  only for callers who passed the permission check:
+  - per inviting account, across all its organizations: 20/hour and
+    50/day (`INVITATION_RATE_LIMIT_PER_INVITER`);
+  - per organization, all its members together: 30/hour and 100/day
+    (`INVITATION_RATE_LIMIT_PER_ORGANIZATION`);
+  - per organization and recipient address: 3/day
+    (`INVITATION_RATE_LIMIT_PER_RECIPIENT`), which stops a
+    cancel-and-re-invite loop against one inbox. Spellings that reach
+    the same mailbox share one bucket: case, a `+tag` suffix (any
+    domain), and for `gmail.com`/`googlemail.com` the dots in the local
+    part and the alias domain.
+  Every limit is keyed on the inviting side, so nobody outside an
+  organization can use up its quota or stop a recipient from receiving
+  another organization's invitations.
+  **Email content**: the organization name, chosen by whoever created
+  the organization, never appears in the Subject ("You're invited to
+  join an organization on FlowDesk"). The body shows it quoted, labelled
+  as chosen by the organization, and shortened and defanged: URLs and
+  `www.` text removed, dots between words removed (no domain-like
+  text), control/format characters and most punctuation replaced,
+  no phone numbers, at most 60 characters. Phone numbers: any Unicode
+  number (Arabic-Indic, circled, ... digits) counts as a digit, and so
+  does every letter of a word made only of digits and digit lookalikes
+  (O/О/Ο, l/I/І/ӏ, З/Ʒ, Ƽ, Б, ...); a name with more than 3 such
+  characters loses all its numbers and those words ("Call 5O5-l2З4"
+  becomes "Call"), while ordinary words that just contain an o or an l
+  are kept. The name is kept, rather than left out, because FlowDesk has
+  no invitation preview page and no list of a logged-in user's pending
+  invitations: accepting creates the membership at once, so the name is
+  the only way a recipient can tell who is inviting them first.
 - `GET /organizations/{organization_id}/invitations` - list every
   invitation for the org (any status - history isn't hidden, same
   convention as membership listing). Requires `MEMBERSHIP_MANAGE`.
@@ -320,7 +518,7 @@ scope).
   a different organization (object-level check, never distinguishable
   from "doesn't exist"); `403` if the caller's `MEMBERSHIP_MANAGE` scope
   doesn't reach the invitation's role (a Manager can't cancel an
-  Owner/Manager-role invite, same restriction as creating one); `409
+  Owner/Manager/Accountant-role invite, same restriction as creating one); `409
   INVITATION_NOT_PENDING` if it's already accepted/cancelled/expired.
 - `POST /invitations/accept` - accept an invitation by its raw token.
   **Not** nested under `/organizations/{organization_id}/...` and
@@ -339,6 +537,27 @@ scope).
   - `403 INVITATION_EMAIL_MISMATCH` - authenticated as the wrong person.
   - `409 ALREADY_A_MEMBER` - caller is already an active member of that
     org.
+  - `409 INVITATION_NO_LONGER_VALID` - the invitation is for a role only
+    an Owner may grant (Owner, Manager, Accountant) and whoever sent it
+    no longer holds an active membership that may grant it. This catches
+    Accountant invitations a Manager sent before Accountant became
+    Owner-only, and invitations from an Owner since demoted or removed.
+    Employee/Customer Support invitations aren't re-checked.
+- `GET /invitations/mine` - the signed-in person's own pending,
+  unexpired invitations (matched on their account's email), leaving out
+  organizations they're already an active member of. Each entry has the
+  invitation `id`, `organization` (`id`, `name` only), `role`,
+  `expires_at` and `created_at` - no token, inviter or other organization
+  details. The home screen lists these so an invited person can join
+  without the emailed link (the frontend's `/invitations/accept?token=`
+  page handles the link itself). Matching on the email is safe because
+  every account's address is verified: email verification is required
+  and production refuses to start without it.
+- `POST /invitations/{invitation_id}/accept` - accept one of those by id
+  (`login_required` + `csrf_protect`). An invitation sent to any other
+  address is `404 INVITATION_NOT_FOUND`, the same as one that doesn't
+  exist, so ids reveal nothing about other people's invitations. Every
+  other check and error is the same as `POST /invitations/accept`.
   - On success: creates the `Membership` (role = the invited role,
     status = active) and marks the invitation accepted, atomically.
 
@@ -472,7 +691,8 @@ the leak FD-022's review caught.
 
 **`PATCH` - gated by a new `EMPLOYEE_MANAGE` permission** (see the
 Authorization section's footnote 11): `full` for Owner, `limited` for
-Manager (restricted to Employee/Accountant/CustomerSupport targets,
+Manager (restricted to Employee/Accountant/CustomerSupport targets, and
+never changing an Accountant's `status`,
 checked by the object-level `can_manage_employee_profile()` *after*
 the target membership is fetched - the permission decorator alone only
 confirms the caller's role has *some* reach, never that it reaches
@@ -964,7 +1184,12 @@ legitimately have none yet (`PATCH .../issue` is what requires at
 least one). Every line item's `quantity` must be `> 0`,
 `unit_price`/`tax_rate` `>= 0` (`tax_rate` also `<= 100`) - rejected at
 the schema layer, not just by `recalculate_invoice`'s own downstream
-checks. `subtotal`/`tax_total`/`discount_total`/`total`/each line's
+checks. `quantity`, `unit_price`, `tax_rate` and `discount_value` take
+at most 2 decimal places, and `quantity` at most 8 digits before the
+point, `unit_price`/`discount_value` at most 10 (the database columns'
+own precision) - more is `422 VALIDATION_ERROR`, never silently
+rounded. A line total or invoice total too large to store (above
+9,999,999,999.99) is `422 AMOUNT_TOO_LARGE`. `subtotal`/`tax_total`/`discount_total`/`total`/each line's
 `line_total` are always server-computed (FD-041) and never accepted
 from the client. `discount_value` must be `>= 0`, and `<= 100` when
 `discount_type` is `percentage` (`422 INVALID_DISCOUNT` either way); a
@@ -1062,7 +1287,8 @@ The invoice must be **payable** (`sent`/`partially_paid`/`overdue`) -
 `draft` and `cancelled` are `422 INVOICE_NOT_PAYABLE`; `paid` is
 excluded by the same set. The payment amount must not exceed the
 invoice's current outstanding balance (`total` minus every payment
-already recorded) - `422 OVERPAYMENT` otherwise. On success, the
+already recorded) - `422 OVERPAYMENT` otherwise. `amount` takes at
+most 2 decimal places (`422 VALIDATION_ERROR` otherwise). On success, the
 invoice transitions to `paid` (balance reaches `0`) or
 `partially_paid` (balance remains positive) in the **same transaction**
 as the payment insert (NFR-006).
@@ -1173,24 +1399,85 @@ already-server-computed columns or a fresh balance query, never from
 request input - there's nothing in this endpoint for a client to
 submit at all.
 
-**`organization.logo` (FD-012, a bare URL string with no
-format/scheme validation at the model level) gets two independent
-layers of defense before being embedded as a live image fetch
-target** - a single scheme check alone isn't enough, since a
-*legitimate* `http(s)` URL can still point at an internal/private
-address:
-1. Only an `http(s)://` URL is ever turned into an `<img>` tag at all
-   (`file://`, `data:`, `javascript:`, anything else renders with no
-   image).
-2. A custom WeasyPrint `url_fetcher` resolves the hostname and
-   refuses to fetch anything private/loopback/link-local/reserved/
-   multicast/unspecified - closing the gap a tenant-security review
-   found in an earlier pass of this task (a `http://169.254.169.254/...`
-   cloud-metadata URL would have passed layer 1 untouched). Redirects
-   are disabled entirely rather than re-validated per hop. This does
-   **not** close a DNS-rebinding race (resolve-safe, then connect to a
-   different IP) - a known, named residual gap, not something this
-   module claims to fully solve; see `pdf.py`'s own docstring.
+**The logo is an uploaded image, and rendering never touches the
+network** (security report findings F4/F16 - the old design fetched a
+tenant-set logo URL on every render, so a slow or hostile host could hold
+a sync worker). The logo is uploaded once with
+`POST /organizations/{organization_id}/logo` (see "Settings" below),
+validated and re-encoded there, and stored; the PDF embeds the stored
+bytes as an inline `data:` URI. WeasyPrint is given a URL fetcher that
+refuses every URL that isn't `data:` (http, https, file, relative, ...),
+so nothing in the document can open a connection or read a file. An
+organization that still has a pre-upload logo link (`legacy_logo_url`)
+gets a PDF without a logo until someone uploads the image.
+
+**Bounds** (`422 INVOICE_PDF_TOO_LARGE`, checked before WeasyPrint runs,
+`details` names `line_items` or `content`):
+- more than `INVOICE_PDF_MAX_LINE_ITEMS` line items (default 250);
+- more than `INVOICE_PDF_MAX_HTML_BYTES` of document text (default
+  512 KiB; the embedded logo isn't counted - it is bounded at upload).
+
+**Render time is bounded** without adding length limits to the edit forms
+(they resend stored text):
+- Each tenant text field is shortened in the PDF only, with an ellipsis:
+  names and company 200 characters, emails 254, phones 50, addresses
+  600, notes 3,000, payment terms 255, line item descriptions 500,
+  invoice number 64. Stored data is unchanged.
+- The layout uses no flex and no automatic table layout (floats with
+  set widths, `table-layout: fixed`). WeasyPrint's min-content passes for
+  those are quadratic on text with dense break points (CJK, or words
+  joined by U+200B). Measured on the dev machine: 3,000 CJK characters
+  in a flex box took 44 s, and 250 rows of 500-character descriptions in
+  an auto-layout table did not finish in 120 s. With the new layout, a
+  worst-case invoice (every field at its limit, 250 such rows) rendered
+  in 6.7 s including process start-up.
+- The render runs in a child process (`app/invoices/pdf_render_child.py`,
+  started as `python -I`, which never imports the app) that is killed
+  after `INVOICE_PDF_RENDER_TIMEOUT_SECONDS` (default 20) -
+  `422 INVOICE_PDF_RENDER_TIMEOUT`. On Linux the child is also limited to
+  `INVOICE_PDF_RENDER_MEMORY_MB` (default 2048) of address space and a
+  CPU-time limit. Process start-up adds about 1-2 s per PDF. The child
+  gets a minimal environment (PATH, the OS/temp/font/library variables
+  WeasyPrint needs) - never the parent's database URL, secret key, API
+  keys or mail credentials (`app/child_process.py`).
+
+**Admission control** (`app/work_slots.py`, Redis-backed and shared by every
+worker). Busy requests are refused at once, never queued, because a waiting
+request would itself hold a worker:
+- Per user, `INVOICE_PDF_RATE_LIMIT` (default `10 per minute;100 per
+  hour`, `429`).
+- One render at a time per user (`429 PDF_RENDER_IN_PROGRESS`) and per
+  organization (`503 PDF_RENDER_BUSY`).
+- At most `HEAVY_WORK_MAX_CONCURRENT` (default 1) PDF renders *or logo
+  decodes* at once across all workers (`503 PDF_RENDER_BUSY`). With
+  gunicorn's 2 workers, heavy work can never occupy both.
+- A heavy-work budget, shared with logo processing: each user and each
+  organization may spend `INVOICE_PDF_RENDER_BUDGET_SECONDS` (default 60)
+  of render *and logo-processing* time per
+  `INVOICE_PDF_RENDER_BUDGET_WINDOW_SECONDS` (default 600). After that
+  they get `429 PDF_RENDER_BUDGET_EXCEEDED` (or
+  `429 LOGO_PROCESSING_BUDGET_EXCEEDED` for uploads) until the window
+  rolls over. The elapsed time is charged even when the job fails or
+  times out. This caps any one user or organization at about 10% of the
+  shared slot's time (plus one job's overshoot), however they mix renders
+  and uploads.
+- Accepted residual: the budget is per account and per organization, so
+  about ten coordinated accounts in ten organizations could together keep
+  the single global slot busy, making PDFs and logo uploads answer `503`
+  for others (the rest of the API keeps the second worker). Required
+  email verification and Turnstile on sign-up make each extra account
+  cost something; more workers with a higher `HEAVY_WORK_MAX_CONCURRENT`,
+  or a render queue, would remove it.
+- Not covered: the analytics PDF exports (`app/analytics/export.py`,
+  pre-existing finding F15) still render in the request process. They use
+  the same data:-only URL fetcher but no child process, time limit or
+  admission control.
+- Slots expire after `HEAVY_WORK_SLOT_SECONDS` (default 75, never less than
+  the longest child timeout + 30 s) if a worker dies mid-job. Release is an
+  atomic compare-and-delete: a Lua script, or a WATCH/MULTI transaction
+  where the server has no Lua.
+
+No CSRF token is required - it's a read-only GET opened by a plain link.
 
 Every other admin/customer-supplied free-text field interpolated into
 the document (customer name/company/email/phone/address, invoice
@@ -1213,8 +1500,19 @@ unwired gap ("role-changed").
 params: `page`/`per_page` (same pagination convention as every other
 list endpoint). Response `data` is a list of
 `{"id", "organization_id", "actor_membership_id", "action",
-"entity_type", "entity_id", "metadata", "created_at"}` objects, newest
-first.
+"entity_type", "entity_id", "metadata", "created_at", "amounts_hidden"}`
+objects, newest first.
+
+**Money amounts are Owner/Accountant only** (spec Section 35 #9). For a
+caller without `FINANCIAL_REPORTS_VIEW` - in practice a Manager, the
+only such role whose scope reaches invoice/payment entries -
+`app.activity.service.public_activity_dict` removes the money keys
+(`invoice_created.total`, `payment_recorded.amount`; the full list is
+`_MONEY_METADATA_KEYS`) from `metadata` and sets `amounts_hidden: true`
+on that entry. The entries themselves stay: who created an invoice or
+recorded a payment, and when, is operational activity, and keeping
+them keeps the feed and its pagination totals consistent. A new call
+site that logs a money field must add its key to `_MONEY_METADATA_KEYS`.
 
 **Scope determines which entries are visible, not which fields**
 (same shape as Tasks' `assigned` scope):
@@ -1317,7 +1615,11 @@ Response `data`: `employee_count`/`active_tasks`/`overdue_tasks`/
 `open_requests` (current-state snapshots, not period-scoped) plus
 `completed_tasks`/`monthly_invoiced`/`monthly_collected` (scoped to
 the resolved period) and the resolved `period_start`/`period_end`
-themselves.
+themselves. **`monthly_invoiced`/`monthly_collected` are `null` unless
+the caller's role holds `FINANCIAL_REPORTS_VIEW`** - so a Manager gets
+every count but no money totals (over a custom all-time range those
+two fields would otherwise equal the organization's total invoiced and
+collected).
 
 **`GET /organizations/{organization_id}/analytics/employees`** (FR-031)
 - **`full`** (Owner/Manager) may add `target_membership_id` to scope
@@ -1351,6 +1653,9 @@ own - a request with no assignee, or an assignee with no employee
 profile yet, isn't counted anywhere.
 
 **`GET /organizations/{organization_id}/analytics/finance`** (FR-033)
+- **Requires `FINANCIAL_REPORTS_VIEW`** (Owner, Accountant) on top of
+`ANALYTICS_VIEW` - a Manager (`ANALYTICS_VIEW` full, no financial
+reports) gets `403`, checked in the route and again in the service.
 - **`full`, or `limited` when the caller's role is Accountant**
 specifically (`403` for CustomerSupport's own `limited`, and for
 Employee's `own`) - the same scope-plus-role disambiguation the
@@ -1370,8 +1675,9 @@ period).
 
 Each of the four endpoints above has an `.../export` sibling taking
 the exact same query params plus a required **`format`** (`csv` or
-`pdf`) - same permission (`Permission.ANALYTICS_VIEW`), same
-per-endpoint scope restriction, same period taxonomy, same cross-org
+`pdf`) - same permission (`Permission.ANALYTICS_VIEW`, plus
+`FINANCIAL_REPORTS_VIEW` for the finance export, so a Manager gets
+`403` there), same per-endpoint scope restriction, same period taxonomy, same cross-org
 `404`s for `target_membership_id`/`department_id`, same `422`s for a
 bad `period`/`format`. The export route is never anything but its
 JSON sibling's own call sequence (query validation, period
@@ -1388,13 +1694,20 @@ business logic is duplicated between the two.
   written - the standard defusing prefix spreadsheet programs treat as
   "this is text, not a formula" - since a department/employee display
   name is organization-controlled free text with no character
-  restriction at the model level. The CSV also starts with a UTF-8 BOM
+  restriction at the model level. The same `'` is inserted inside a
+  value after any `;`, `,`, LF or CR (and any `"` run after it) that is
+  followed by one of those characters or ends the value, since a
+  spreadsheet whose list separator is `;` starts a new cell or record
+  there. Data cells are always double-quoted; the title and header rows
+  are not. The CSV also starts with a UTF-8 BOM
   so Excel doesn't mis-decode a non-ASCII name.
 - The Finance export's CSV/PDF has four sections (summary, revenue by
   day, invoice distribution, recent payments), mirroring the JSON
   response's own shape rather than flattening it into one table; every
   other export is a single table with the same fields as its JSON
-  sibling's own `data`.
+  sibling's own `data`. For a caller without `FINANCIAL_REPORTS_VIEW`
+  (Manager) the overview export leaves out the Monthly invoiced and
+  Monthly collected columns.
 - No frontend consumes these yet - same documented gap as every other
   FD-053 sidebar entry with no FR actually asking for it; `AnalyticsPage`
   has no export button.
@@ -1457,10 +1770,12 @@ otherwise see via the analytics API at their own scope.
   taxonomy as the analytics endpoints, duplicated into
   `app.ai_reports.schemas.GenerateReportRequest` rather than imported,
   same "don't cross-import a private per-module helper" convention).
-  `201` with the full report on success; `409` for a period collision;
-  `502` (`AI_GENERATION_FAILED`) if the AI provider call itself fails
-  or returns an invalid response - nothing is ever persisted in that
-  case, and the response's own `details` stays a fixed
+  `202` with an AI job (see "AI jobs" below); the finished job's
+  `result.report` is the full report. `409` for a period collision
+  (checked before queueing). If the AI provider call itself fails or
+  returns an invalid response, the job fails with
+  `AI_GENERATION_FAILED` (`status_code` 502) - nothing is ever
+  persisted in that case, and the error's `details` stays a fixed
   `{"reason": "upstream_provider_error"}`, never the caught
   exception's own text (which can carry a raw upstream error body) -
   that's logged server-side instead.
@@ -1468,6 +1783,39 @@ otherwise see via the analytics API at their own scope.
   newest period first.
 - **`GET /organizations/{organization_id}/ai-reports/{report_id}`** -
   one report in full, `404` for a cross-organization id.
+
+**Finance in AI reports is Owner/Accountant only** (spec Section 35 #9;
+in practice this affects Managers, the only non-finance role that can
+read AI reports). A weekly report is one row the whole organization
+shares, so the design works per viewer, not per report:
+- **Generation keeps finance separate.** `app.ai.service.
+  generate_report_for_organization` splits the snapshot
+  (`app.ai.snapshot.split_finance_snapshot`) and makes two provider
+  calls: a finance-only call that writes `summary.financial_overview`
+  plus `summary.financial_recommendations`/`financial_missing_data`,
+  then the main call, which writes every other section and
+  `recommendations` from a snapshot with no money figure in it (no
+  `finance`, no `overview.monthly_invoiced`/`monthly_collected`).
+  The stored row keeps the full snapshot and both halves.
+- **Every response is redacted per caller.** All three endpoints go
+  through `app.ai_reports.service.public_ai_report_dict` with
+  `include_finance=can_view_financial_reports(<caller's role>)`.
+  Without finance access: `finance_redacted: true`,
+  `metrics_snapshot.finance` and the overview's two money totals are
+  `null`, `summary.financial_overview` is `null` and the two
+  `financial_*` lists are empty. A Manager who generates a report gets
+  it back redacted; the Owner later reads the same row in full.
+- **Older reports** (stored before the split, recognisable by having
+  no `financial_recommendations` key) had every section written from
+  the full snapshot, so for such callers their whole narrative and
+  recommendations are withheld too (`narrative_withheld: true`); the
+  redacted metrics stay visible.
+- **What is left:** the main call has no finance data, so it can't
+  repeat real figures. It could still make up a money claim against
+  its instructions, which would be false rather than leaked.
+- **Cost:** each report is now two provider calls (the finance one is
+  small). Any AI budget or cap that counts provider calls should count
+  both.
 
 `AIReport.summary` (JSONB) holds the four FACTUAL narrative sections
 plus `missing_data`; `recommendations` (JSONB) is its own top-level
@@ -1489,27 +1837,68 @@ Resolves spec Section 35 open decision #11 ("weekly-report day/time
 and behavior when an organization has insufficient data") at the
 user's explicit direction: **every Monday at 06:00, in each
 organization's own local timezone**, covering the preceding
-Monday-Sunday week. An organization with no real activity yet still
-gets a report - FR-042's own "identify missing data" already covers
-an empty/near-empty snapshot; this job doesn't invent a skip
-condition the spec never asks for.
+Monday-Sunday week.
+
+**Only organizations with activity that week** (product decision,
+security findings F5/F12): an organization is reported on only if at
+least one of its own tasks, customer requests or payments was created
+or updated, or an invoice created, during the reported week, or a task
+or request history entry (status change, assignment, edit) was
+recorded in it (invoice *updates* don't count: the overdue refresh
+updates invoices automatically whenever they are read) -
+using the organization's own local midnight-to-midnight bounds.
+Organization settings changes don't count. Others are skipped with
+`detail: "no_activity"` and logged; no AI call is made for them.
+
+**Budgets and fair share**: each report draws on the organization's
+monthly AI budget, its creator's budget and the deployment ceiling,
+including the headroom interactive AI can't use (see "AI limits"
+below). An organization whose budget is used up is skipped
+(`organization_budget_exhausted` / `creator_budget_exhausted`); once
+the deployment ceiling is
+reached, the rest of that run is skipped
+(`deployment_budget_exhausted`). Due organizations are processed
+**round-robin by the account that created them** - each creator's
+oldest organization first, then each creator's second, and so on - so
+one account's many organizations can never all go ahead of another
+account's first one. Each skip is logged.
 
 `app/celery_app.py` is the Celery app factory + Beat schedule (one
-entry, `crontab(minute=0)` - every hour, on the hour, UTC); the real
-logic is `app.ai_reports.tasks.run_due_weekly_reports`, a plain,
-Celery-free function that checks every organization's own local time
-against Monday 06:00 and calls `generate_and_store_report` for
-whichever ones currently match. Being Celery-free is deliberate: the
-function is directly unit-testable with no broker/worker involved,
+entry, `crontab(minute=0)` - every hour, on the hour, UTC). **The sweep
+is bounded and fanned out** (finding F11): the hourly
+`generate_weekly_reports_task` only lists the organizations at their
+own Monday 06:00 right now, in fair-share order
+(`app.ai_reports.tasks.plan_due_weekly_reports`, one cheap query), and
+queues one `generate_weekly_report_for_organization` task per
+organization (`run_weekly_report_for_organization`: activity check,
+budget check, report). Each per-organization report has its own
+deadline, `AI_SCHEDULED_REPORT_DEADLINE_SECONDS` (default **90**),
+covering the metrics snapshot's queries (a transaction-local
+PostgreSQL `statement_timeout`, reset to the time left before each
+analytics group) and every AI call;
+Celery stops that task 15 s (soft) / 30 s (hard) after the deadline,
+and the sweep itself after 120 s / 150 s - so one large organization
+can never hold the sweep or the organizations after it. All of these
+tasks run on the **`ai_scheduled`** queue (see "AI jobs" below). Each
+per-organization run first takes a Redis `SET NX` lock for that
+organization and week (expires after the deadline + 60 s), so a
+double-fired Beat tick or a redelivered task can't generate the same
+report twice at once; the second run is skipped with
+`detail: "already_running"`.
+`run_due_weekly_reports` runs the same units one after another in the
+calling process (tests, or by hand). Being Celery-free is deliberate:
+the functions are directly unit-testable with no broker/worker involved,
 and no test ever imports `app.celery_app` itself (which eagerly
 builds a second, separately-configured Flask app at import time).
 
 **"One organization's failure never blocks another's"** (Epic E08's
 acceptance criterion): every organization is processed inside its own
-try/except; an `AIReportGenerationError` (provider failure) or a
-`409` (a report for that organization/period already exists - e.g.
-the same hour's Beat tick firing twice) is logged and the sweep moves
-on to the next organization, never raised past that one.
+try/except, including a final catch-all; an `AIReportGenerationError`
+(provider failure), a budget refusal, a `409` (a report for that
+organization/period already exists - e.g. the same hour's Beat tick
+firing twice, now checked before the AI call), or any unexpected error
+is logged and the sweep moves on to the next organization, never
+raised past that one.
 
 **"No duplicates"**: this job tracks nothing of its own - it relies
 entirely on `AIReport`'s own `UniqueConstraint` (FD-058) via
@@ -1534,7 +1923,10 @@ HTTP caller to scope to; a weekly summary is inherently org-wide, per
 FR-040). `finance.recent_payments` is trimmed to `payment_date`/
 `amount`/`method`/`reference` only - not `id`/`idempotency_key`/
 `recorded_by`/`notes`, the same minimization FD-054's CSV/PDF export
-already applied before sending payment data outside the system. Pure
+already applied before sending payment data outside the system. The
+snapshot is organization-level, not built for one caller, so it still
+includes the finance section even though a Manager (who keeps AI
+Reports) cannot call the finance analytics endpoints themselves. Pure
 and side-effect-free (no database write) - calling it twice for the
 same organization+period over an unchanged database returns an
 identical result, which is this task's own "idempotent" (retrying it
@@ -1548,9 +1940,10 @@ Messages API** via plain stdlib `urllib` (no vendor SDK - same
 reasoning `app/email/client.py` already used for choosing SMTP over a
 vendor SDK), model configurable via `ANTHROPIC_MODEL` (default
 `claude-haiku-5-5`, a cost-effective choice since this will
-eventually run on a recurring per-organization schedule); **no hard
-per-report budget cap**, only a bounded `AI_MAX_TOKENS` + a request
-timeout (`AI_REQUEST_TIMEOUT_SECONDS`); and the AI provider **only
+eventually run on a recurring per-organization schedule); a bounded
+`AI_MAX_TOKENS` + a request timeout (`AI_REQUEST_TIMEOUT_SECONDS`) per
+call, plus the monthly budgets under "AI limits" below (budget limits
+decided later by the product owner); and the AI provider **only
 ever receives `WeeklyReportInput.metrics_snapshot`** - an
 already-computed dict from the deterministic Analytics Service
 (FD-051), never a database session, ORM object, or another
@@ -1576,18 +1969,205 @@ on the output always come from the trusted input/response metadata,
 never from the AI's own response text, so a misbehaving provider
 can't claim a period or model it didn't actually use.
 
+**What the model sees** (security finding F19; `app/ai/prompt_data.py`):
+the stored `metrics_snapshot` is unchanged, but the prompt gets a
+reduced view of it. Employee and department names are replaced by
+labels (`Employee #1`, `Department #2`; the finished report maps the
+labels back to the real names), payment method and reference are
+dropped, at most 50 employees and 50 departments are sent (the most
+active; the rest are summed under `employees_omitted`/
+`departments_omitted`), and revenue is grouped by day for periods up
+to 62 days, by week up to 728 days and by month beyond, with at most
+the 60 most recent buckets listed and older ones summed - so a custom
+period of any length gives a bounded prompt. Everything sits in a
+`<metrics_data>` block (with `<`/`>` escaped) that the system prompt
+declares to be data, never instructions. The assistant's tools apply
+the same row caps and revenue bucketing, and clip names to 100
+characters. A reply containing NUL characters or lone surrogates is
+cleaned before it is stored.
+
+**AI jobs** (`app/ai_jobs/`; security finding F11). The assistant
+and on-demand report generation never call Anthropic inside a gunicorn
+request worker (the API has only two). `POST .../ai-assistant/ask` and
+`POST .../ai-reports/generate` validate the request, check the budgets,
+take the in-flight slots, store a job in Redis and hand it to the
+Celery worker, then answer **`202`** with the job and a `Location`
+header:
+
+    {"success": true, "message": "...", "data": {
+      "id": "<uuid>", "kind": "assistant_answer" | "ai_report",
+      "status": "queued" | "running" | "succeeded" | "failed",
+      "created_at": "...", "started_at": null, "finished_at": null,
+      "result": null, "error": null}}
+
+- **`GET /organizations/{organization_id}/ai-jobs/{job_id}`** - the
+  job's status. When `succeeded`, `result` is `{"answer": "..."}` or
+  `{"report": <AIReportPublic>}`; when `failed`, `error` is
+  `{"status_code", "code", "message", "details"}` with the status and
+  code the same failure used to return directly (`AI_ASSISTANT_FAILED`
+  / `AI_GENERATION_FAILED` 502, `AI_BUDGET_EXHAUSTED` 429,
+  `REPORT_ALREADY_EXISTS` 409, ...) plus `AI_JOB_EXPIRED` (waited in
+  the queue longer than `AI_JOB_MAX_QUEUE_SECONDS`, default 120, so no
+  AI call was made) and `AI_JOB_TIMED_OUT`. **Only the member who
+  started the job can read it**, and only through its own
+  organization; anyone else - another member, another organization -
+  and an unknown or expired id all get the same `404`. Finished jobs
+  expire after `AI_JOB_RESULT_TTL_SECONDS` (default 600). Polling is
+  limited per account (`AI_JOB_STATUS_RATE_LIMIT`, default 120 per
+  minute). The frontend polls every 1.5 s.
+- When the job runs, the worker re-checks that the requester is still
+  an active member with a role allowed to do it (`404` / `403` on the
+  job otherwise), and the whole job - every model round, retry, read
+  and tool call - runs under one deadline, `AI_JOB_DEADLINE_SECONDS`
+  (default **60**). Each assistant tool's database queries are
+  limited to the time left (PostgreSQL `statement_timeout`, set
+  locally to the transaction), and the Celery task itself is stopped
+  10 s (soft) / 20 s (hard) after the deadline.
+- **Snapshot work is inside the deadline too.** An on-demand report's
+  metrics snapshot runs after the deadline has started, under the same
+  transaction-local `statement_timeout` (the time left), and storing
+  the finished report gets a fixed 10 s.
+- **Two queues** (`app/ai_jobs/queues.py`, used both as the worker's
+  `task_routes` and by the web process when it sends a job - Celery
+  picks the queue on the sending side, and the API passes
+  `queue="ai_interactive"` explicitly): AI jobs
+  (`run_ai_job`) go to **`ai_interactive`**, the weekly sweep and its
+  per-organization reports to **`ai_scheduled`**, so a slow weekly run
+  can't hold members' requests and a burst of member requests can't
+  delay the weekly reports. Run **one worker per queue**:
+
+      celery -A app.celery_app.celery_app worker -Q ai_interactive --loglevel=info
+      celery -A app.celery_app.celery_app worker -Q ai_scheduled --loglevel=info
+
+  or one worker consuming both with a concurrency of **at least 2**
+  (`-Q ai_interactive,ai_scheduled --concurrency=2`), plus
+  `celery -A app.celery_app.celery_app beat`. A worker started without
+  `-Q` consumes only the default `celery` queue and runs no AI work.
+  Celery's soft/hard time limits need the default prefork pool (Linux);
+  the job's own deadline applies on any pool.
+- `AI_JOB_DISPATCH` is `celery` everywhere except tests (`inline`);
+  production always uses `celery`.
+
+**AI limits** (`app/ai/limits.py`; Section 35 #12 budget limits,
+decided by the product owner; security findings F5, F11, F12, F13):
+
+- **What is counted.** Every call actually sent to Anthropic - each
+  attempt, retry and assistant tool round, from the weekly job or an
+  AI job - costs **one request** and **its tokens** (the reply's
+  reported input + output tokens), per calendar month in UTC, in every
+  bucket it draws on:
+
+  | Bucket | Requests | Tokens | Who draws on it |
+  |---|---|---|---|
+  | member (one member, one organization) | `AI_MEMBER_BUDGET_SHARE_PERCENT` (default **20%**) of the organization's | same share | AI jobs only |
+  | organization | `AI_ORG_MONTHLY_REQUEST_BUDGET` (default **500**) | `AI_ORG_MONTHLY_TOKEN_BUDGET` (default **2,000,000**) | its AI jobs and weekly reports |
+  | creator - the *account budget* (all organizations whose **owner of record** is one account) | `AI_CREATOR_MONTHLY_REQUEST_BUDGET` (default **1000**, 2x the organization's) | `AI_CREATOR_MONTHLY_TOKEN_BUDGET` (default **4,000,000**) | AI jobs and weekly reports of those organizations |
+  | deployment | `AI_DEPLOYMENT_MONTHLY_REQUEST_CEILING` (default **50000**) | `AI_DEPLOYMENT_MONTHLY_TOKEN_CEILING` (default **200,000,000**) | everyone |
+
+- **Owner of record.** An organization's account budget is that of its
+  *owner of record* (`app.ai.limits.owner_of_record_id`): its creator
+  while the creator is an active user with an active Owner membership
+  in it; otherwise its longest-standing active Owner who is an active
+  user (earliest `joined_at`, then membership id); otherwise none (only
+  its own, member and deployment buckets). A creator who has left, been
+  demoted or deactivated no longer shares a bucket with the
+  organization, and handing ownership to another account just moves
+  the organization into that account's budget - however many
+  organizations one account owns of record, they share one account
+  budget. The config names keep the historical `AI_CREATOR_` prefix
+  and the refusal scope stays `"creator"`.
+- **Weekly-report headroom.** AI jobs may use only 90% of the
+  organization and creator buckets (`AI_WEEKLY_REPORT_RESERVED_PERCENT`,
+  default 10) and 80% of the deployment ceiling
+  (`AI_DEPLOYMENT_SCHEDULED_RESERVED_PERCENT`, default 20); the rest is
+  kept for the weekly report.
+- **How a call is charged.** Before each call an *estimate* (prompt
+  characters / 3 + `max_tokens`) and one request are taken from every
+  bucket with atomic Redis `INCRBY`s; if any bucket would go over, all
+  of it is given back and the call is refused, so concurrent calls can
+  never push a counter past its limit. When the reply arrives the
+  estimate is replaced by the real usage. A call that never left the
+  server (DNS failure, connection refused) is refunded; other failures
+  keep their estimate charged.
+- **Preparation charge.** The database work that prepares AI input -
+  building a report's metrics snapshot, and each assistant tool call -
+  first takes `AI_PREPARATION_TOKEN_CHARGE` tokens (default **2000**,
+  no request unit) from every bucket, never refunded, so a job that
+  makes the database work and then fails or times out is not free. If
+  it doesn't fit, the job is refused like any other budget refusal. Requests refused earlier (validation,
+  permission, rate limit, busy) cost nothing. A job is also refused at
+  queueing time (`429`, nothing queued) when a bucket has no request
+  left or fewer than `AI_MAX_TOKENS` tokens.
+- **Refusal**: `429 AI_BUDGET_EXHAUSTED`, `details: {"scope":
+  "member" | "organization" | "creator" | "deployment", "resets_at":
+  "<start of next month, UTC>"}` - immediately when queueing, or as the
+  job's error if a budget runs out mid-job. The weekly job skips the
+  organization (`*_budget_exhausted`).
+- **Assistant tool limits.** Per question, at most
+  `AI_ASSISTANT_MAX_TOOL_USES_PER_ROUND` (default **4**) tool calls of
+  one model turn are run - the rest get an error result asking the
+  model to call them in a later turn - and the tool results together
+  may total at most `AI_ASSISTANT_MAX_TOOL_RESULT_CHARS` (default
+  **60000**) characters; a result that would go over is replaced by an
+  error result. The tool-use loop stops after 5 rounds.
+- **In-flight limits.** A queued or running job holds one slot for its
+  user (`AI_MAX_IN_FLIGHT_PER_USER`, default **1**) and one for its
+  organization (`AI_MAX_IN_FLIGHT_PER_ORGANIZATION`, default **3**) -
+  Redis `SET NX EX` keys that expire by themselves
+  (queue limit + deadline + 30 s) if a worker dies; release is an
+  atomic compare-and-delete, so a job never frees a slot another job
+  now holds. With one slot per user, a single member can never fill
+  the organization's slots. Otherwise `429 AI_REQUEST_IN_PROGRESS`,
+  `details: {"scope": "user" | "organization"}`. There is no shared,
+  deployment-wide slot.
+- If Redis or the job queue can't be reached, nothing is queued and no
+  paid call is made: `503 AI_LIMITS_UNAVAILABLE`.
+- **The deployment ceiling - residual risk and alerting.** The ceiling
+  is shared: when it is reached, interactive AI stops for every tenant
+  until the month ends (the weekly report keeps its reserved slice).
+  The buckets above make that expensive - with the defaults, draining
+  the interactive part (80% of 50000 = 40000 requests) takes at least
+  45 verified accounts that each create organizations and spend their
+  whole creator allowance (90% of 1000 = 900 interactive requests),
+  with several members per organization (one member can spend at most
+  20% of 500 = 100), each account passing email verification and
+  Turnstile. Handing organizations between accounts doesn't help: an
+  organization always draws on its owner of record's account budget,
+  so each verified account adds at most 900 interactive requests a
+  month however many organizations it owns. These limits make draining
+  the ceiling costly but cannot rule it out. Operators should **alert well
+  before the ceiling** - for example at 50% and 80% of
+  `flowdesk:ai:budget:deployment:<YYYY-MM>:requests` and `:tokens` in
+  Redis (`app.ai.limits.ai_budget_usage` returns used and limit per
+  bucket) - and on unusual growth of the per-creator counters, and set
+  a spending limit on the Anthropic account itself as the last
+  backstop.
+
 Env vars (`.env.example`): `ANTHROPIC_API_KEY` (empty = nothing can
 call `AnthropicProvider` yet - no production-startup requirement,
 unlike `SMTP_HOST`, since nothing is wired to call it yet),
 `ANTHROPIC_MODEL`, `AI_REQUEST_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`,
-`AI_MAX_TOKENS`.
+`AI_MAX_TOKENS`, `AI_ORG_MONTHLY_REQUEST_BUDGET`,
+`AI_ORG_MONTHLY_TOKEN_BUDGET`, `AI_MEMBER_BUDGET_SHARE_PERCENT`,
+`AI_CREATOR_MONTHLY_REQUEST_BUDGET`, `AI_CREATOR_MONTHLY_TOKEN_BUDGET`,
+`AI_DEPLOYMENT_MONTHLY_REQUEST_CEILING`,
+`AI_DEPLOYMENT_MONTHLY_TOKEN_CEILING`,
+`AI_WEEKLY_REPORT_RESERVED_PERCENT`,
+`AI_DEPLOYMENT_SCHEDULED_RESERVED_PERCENT`, `AI_MAX_IN_FLIGHT_PER_USER`,
+`AI_MAX_IN_FLIGHT_PER_ORGANIZATION`, `AI_JOB_DEADLINE_SECONDS`,
+`AI_JOB_MAX_QUEUE_SECONDS`, `AI_JOB_RESULT_TTL_SECONDS`,
+`AI_JOB_STATUS_RATE_LIMIT`, `AI_JOB_DISPATCH`,
+`AI_SCHEDULED_REPORT_DEADLINE_SECONDS`, `AI_PREPARATION_TOKEN_CHARGE`,
+`AI_ASSISTANT_MAX_TOOL_USES_PER_ROUND`,
+`AI_ASSISTANT_MAX_TOOL_RESULT_CHARS`.
 
 ### Conversational AI assistant (FD-061)
 
 **`POST /organizations/{organization_id}/ai-assistant/ask`** (FR-041:
 "How many tasks were completed this month?", "Which department has
 the most overdue tasks?" - retrieves authorized, structured data
-before answering). Body `{"question": string}`. Gated by
+before answering). Body `{"question": string}`. Answers `202` with an AI job (see "AI
+jobs" above); the finished job's `result.answer` is the answer. Gated by
 `require_permission(Permission.ANALYTICS_VIEW)`, but every role has at
 least some non-`none` scope for it, so the route itself never `403`s
 any role - what varies by role is the real answer: each tool the
@@ -1608,6 +2188,10 @@ the real caller's own role/scope doesn't allow comes back as a
 `{"error": ...}` JSON result fed to the model, never a crashed
 request - the system prompt instructs the model to tell the user
 plainly it can't access that information, never to guess a number.
+Finance figures follow `FINANCIAL_REPORTS_VIEW`: a Manager's
+`get_financial_analytics` call returns an error and their
+`get_overview_metrics` result has `monthly_invoiced`/
+`monthly_collected` set to `null`.
 
 **"No unapproved writes"** (this task's own title): every tool is
 read-only; there is no tool that creates, edits, or deletes anything.
@@ -1679,6 +2263,75 @@ real IANA zone, `currency` three letters (stored upper-case), and
 `organization_updated` with the changed field names. Returns the
 organization.
 
+`logo` is deprecated here: only `"logo": null` is accepted (it removes
+the stored logo and any legacy link, like `DELETE .../logo`). A URL
+string is `422 VALIDATION_ERROR` with `details.logo` telling the caller
+to upload the image. Refusing (rather than accepting and ignoring) was
+chosen so an old client learns its change didn't happen instead of
+believing a logo link was saved; the frontend never sent `logo`, so
+nothing in the app breaks.
+
+**Organization logo (security report F4/F16).** Logos are uploaded and
+stored once; invoice PDFs never fetch a URL.
+- `POST /organizations/{organization_id}/logo` - Owner or Manager
+  (`ORGANIZATION_SETTINGS_MANAGE`), session + CSRF token,
+  `multipart/form-data` with one `file` field. PNG or JPEG only, decided
+  from the file's own bytes (the filename and the part's Content-Type are
+  ignored; SVG, GIF, WebP and everything else are `422
+  LOGO_UNSUPPORTED_TYPE`). At most `ORG_LOGO_MAX_BYTES` (default 1 MiB;
+  `413 LOGO_TOO_LARGE`, also returned before parsing when the request
+  body itself is too large; `411` without Content-Length), at most
+  `ORG_LOGO_MAX_SIDE` px per side (4096) and `ORG_LOGO_MAX_PIXELS` px in
+  total (4,000,000) - checked from the header before any pixel is decoded
+  (`422 LOGO_DIMENSIONS_TOO_LARGE`). A damaged file is `422 LOGO_INVALID`.
+  JPEGs are checked from their markers before decoding. At a marker
+  position only SOF0/SOF1, DHT, DQT, DRI, SOS, APP0-APP15, COM and EOI
+  are accepted; fill bytes and restart markers only inside or right after
+  scan data. Any other marker (`FF 00`, TEM, a second SOI, JPG, DNL,
+  DHP, EXP, reserved `F0`-`FD`) is `422 LOGO_INVALID` - decoders step
+  over bytes a looser check would skip as a segment, which once let a
+  progressive frame hide behind an `FF 00` "segment". Only one
+  baseline or extended-sequential Huffman frame (SOF0/SOF1) with at most
+  4 scans is accepted; progressive (SOF2/SOF6/SOF10), arithmetic-coded
+  (SOF9-SOF15, DAC), lossless and hierarchical JPEGs are
+  `422 LOGO_UNSUPPORTED_JPEG`, and so is any JPEG that the decoder itself
+  reads as progressive. The decoder handles every scan, so a small
+  progressive file that repeats one scan thousands of times can take
+  over a minute to decode; a sequential JPEG never needs more than one
+  scan per component.
+  All decoding runs in a child process (`python -I`, minimal environment)
+  killed after `ORG_LOGO_PROCESS_TIMEOUT_SECONDS` (default 10;
+  `422 LOGO_PROCESSING_TIMEOUT`), limited on Linux to
+  `ORG_LOGO_PROCESS_MEMORY_MB` (default 1024) of address space. It takes
+  the shared heavy-work slot plus one slot per user
+  (`503 LOGO_PROCESSING_BUSY` when taken), and its time counts against
+  the same per-user/per-organization heavy-work budget as PDF renders
+  (`429 LOGO_PROCESSING_BUDGET_EXCEEDED`).
+  The image is decoded, EXIF-rotated, scaled down to fit
+  `ORG_LOGO_STORED_MAX_SIDE` (800 px) and re-encoded (PNG stays PNG, JPEG
+  stays JPEG) with every metadata chunk dropped. Replaces any existing
+  logo and clears `legacy_logo_url`. Per-user limit
+  `ORG_LOGO_UPLOAD_RATE_LIMIT` (default `10 per hour`). Logs
+  `organization_updated` with `fields: ["logo"]`. Returns the
+  organization.
+- `DELETE /organizations/{organization_id}/logo` - same roles, CSRF.
+  Removes the logo and any legacy link; idempotent. Returns the
+  organization.
+- `GET /organizations/{organization_id}/logo` - any active member; the
+  image with its stored type, `X-Content-Type-Options: nosniff`,
+  `Cache-Control: private, max-age=86400`. `404` when there is no logo or
+  for a non-member.
+- In every organization object, `logo` is now that endpoint's path with a
+  content-hash version (`/api/v1/organizations/{id}/logo?v=...`) or
+  `null`, and `legacy_logo_url` is the pre-upload logo link, read-only.
+
+**Migrating old logo links** (migration `3c9e5b7a1d42`): the old
+`organizations.logo` column is renamed to `legacy_logo_url`; nothing is
+fetched during the migration and the value is never rendered again.
+Organizations that had a logo link must re-upload the image under
+Settings > Organization - the page shows a notice while a legacy link is
+present. Uploading or removing a logo clears it.
+
 **`GET /organizations/{organization_id}/members` - `MEMBERSHIP_MANAGE`**
 (Owner/Manager). Every membership, including removed (`inactive`) ones so
 they can be restored: `membership_id`, `user_id`, `name`, `email`,
@@ -1687,8 +2340,9 @@ they can be restored: `membership_id`, `user_id`, `name`, `email`,
 **`PATCH /organizations/{organization_id}/members/{membership_id}` -
 `MEMBERSHIP_MANAGE`.** Body: `role` and/or `status` (`active` /
 `inactive`). Reach is `can_assign_role` for both: never your own
-membership; a Manager only for Employee/Accountant/Customer Support
-members and only to one of those roles. Setting `inactive` removes
+membership; a Manager only for Employee/Customer Support members and
+only to one of those roles (the Accountant role is Owner-only to grant,
+change or remove). Setting `inactive` removes
 access - every request the member makes in this organization then gets
 `404` - without deleting anything they created; `active` restores it.
 The organization must always keep at least one active Owner (`409
@@ -1703,27 +2357,42 @@ email-verification flow yet). Blank names are `422`.
 per IP. Body `{"current_password", "new_password"}`; a wrong current
 password is `400 INVALID_CURRENT_PASSWORD` (with
 `details.current_password`), a new password under 8 characters or equal
-to the current one is `422`. The current session stays signed in.
+to the current one is `422`. The current session stays signed in. The
+5th wrong current password on one session (`CHANGE_PASSWORD_MAX_WRONG_PER_SESSION`)
+returns `401 SESSION_ENDED` and ends that session permanently (see the
+Authentication section).
 
 ## Current endpoints
 
 | Method | Path | Purpose | Added in |
 |---|---|---|---|
-| POST | `/api/v1/auth/register` | Create a `User` account (no session, no organization) | FD-009 |
+| POST | `/api/v1/auth/register` | Start a sign-up with just the email: always `202`, emails a confirmation link (or an "already have an account" notice) | FD-009, email verification |
+| POST | `/api/v1/auth/verify-email` | Confirm a sign-up (token + chosen name and password) and create the account | Email verification |
+| POST | `/api/v1/auth/verify-email/lookup` | The address a confirmation link is for (shown on the page before anything is set) | Email verification |
+| POST | `/api/v1/auth/reset-password/lookup` | The address of the account a reset link is for | Password reset |
+| POST | `/api/v1/auth/resend-verification` | Email the confirmation link again; always `202` | Email verification |
+| POST | `/api/v1/auth/request-password-reset` | Email a password reset link; always `202` | Password reset |
+| POST | `/api/v1/auth/reset-password` | Set a new password from a reset link; ends every session of the account | Password reset |
 | POST | `/api/v1/auth/login` | Verify credentials, start a session, return a CSRF token | FD-010 |
 | POST | `/api/v1/auth/logout` | Destroy the session (requires session + CSRF token) | FD-010 |
+| GET | `/api/v1/auth/csrf-token` | The session's CSRF token, for a tab with no copy of the login one (so it can log out) | Security fix |
 | GET | `/api/v1/auth/me` | Current user's profile (no memberships yet — see below) | FD-011 |
 | PATCH | `/api/v1/auth/me` | Change your own display name | Settings |
 | POST | `/api/v1/auth/change-password` | Change your own password (current password required) | Settings |
 | POST | `/api/v1/organizations` | Create a business workspace, creator becomes Owner | FD-013 |
 | GET | `/api/v1/organizations` | List the caller's own organization memberships | FD-014 |
 | PATCH | `/api/v1/organizations/{organization_id}` | Update the organization profile (Owner all fields, Manager contact details) | Settings |
+| GET | `/api/v1/organizations/{organization_id}/logo` | The organization's stored logo image (any member) | Settings |
+| POST | `/api/v1/organizations/{organization_id}/logo` | Upload or replace the logo (PNG/JPEG, multipart; Owner/Manager) | Settings |
+| DELETE | `/api/v1/organizations/{organization_id}/logo` | Remove the logo (Owner/Manager) | Settings |
 | GET | `/api/v1/organizations/{organization_id}/members` | List every member, removed ones included (Owner/Manager) | Settings |
 | PATCH | `/api/v1/organizations/{organization_id}/members/{membership_id}` | Change a member's role or remove/restore their access | Settings |
 | POST | `/api/v1/organizations/{organization_id}/invitations` | Create and email an invitation | FD-016 |
 | GET | `/api/v1/organizations/{organization_id}/invitations` | List every invitation for the org | FD-016 |
 | DELETE | `/api/v1/organizations/{organization_id}/invitations/{invitation_id}` | Cancel a pending invitation | FD-016 |
 | POST | `/api/v1/invitations/accept` | Accept an invitation by its raw token | FD-016 |
+| GET | `/api/v1/invitations/mine` | List the signed-in person's own pending invitations | Invitations |
+| POST | `/api/v1/invitations/{invitation_id}/accept` | Accept one of the signed-in person's own invitations | Invitations |
 | POST | `/api/v1/organizations/{organization_id}/departments` | Create a department | FD-021 |
 | GET | `/api/v1/organizations/{organization_id}/departments` | List every department for the org | FD-021 |
 | PATCH | `/api/v1/organizations/{organization_id}/departments/{department_id}` | Update a department | FD-021 |
@@ -1777,15 +2446,16 @@ to the current one is `422`. The current session stays signed in.
 | GET | `/api/v1/organizations/{organization_id}/analytics/overview` | Org-wide overview metrics for a resolved period (full scope only) | FD-052 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/employees` | Per-employee performance for a resolved period (full/own scope) | FD-052 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/departments` | Per-department breakdown for a resolved period (full scope only) | FD-052 |
-| GET | `/api/v1/organizations/{organization_id}/analytics/finance` | Financial analytics for a resolved period (full/Accountant-limited) | FD-052 |
+| GET | `/api/v1/organizations/{organization_id}/analytics/finance` | Financial analytics for a resolved period (Owner/Accountant; needs financial reports) | FD-052 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/overview/export` | Overview metrics as a sanitized CSV or PDF | FD-054 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/employees/export` | Employee performance as a sanitized CSV or PDF | FD-054 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/departments/export` | Department analytics as a sanitized CSV or PDF | FD-054 |
 | GET | `/api/v1/organizations/{organization_id}/analytics/finance/export` | Financial report as a sanitized CSV or PDF | FD-054 |
-| POST | `/api/v1/organizations/{organization_id}/ai-reports/generate` | Generate and persist a new AI weekly report (full scope only) | FD-058 |
+| POST | `/api/v1/organizations/{organization_id}/ai-reports/generate` | Queue generation of a new AI weekly report (full scope only) | FD-058 |
 | GET | `/api/v1/organizations/{organization_id}/ai-reports` | List this organization's AI reports, newest period first | FD-058 |
 | GET | `/api/v1/organizations/{organization_id}/ai-reports/{report_id}` | View one AI report in full | FD-058 |
-| POST | `/api/v1/organizations/{organization_id}/ai-assistant/ask` | Ask the conversational AI assistant a question (read-only) | FD-061 |
+| POST | `/api/v1/organizations/{organization_id}/ai-assistant/ask` | Ask the conversational AI assistant a question (read-only); queues an AI job | FD-061 |
+| GET | `/api/v1/organizations/{organization_id}/ai-jobs/{job_id}` | Status and result of the caller's own AI job | F11 |
 | GET | `/api/v1/health` | Liveness + DB connectivity check | FD-002, FD-004 |
 | GET | `/api/v1/openapi.json` | This contract, as JSON | FD-007 |
 | GET | `/api/v1/docs` | Interactive Swagger UI | FD-007 |
@@ -1796,10 +2466,11 @@ to the current one is `422`. The current session stays signed in.
 
 **`POST /organizations` specifics:**
 - Requires a valid session + CSRF token (state-changing)
-- Request: `{"name": "...", ...optional: logo/email/phone/address/currency/timezone/date_format}` — only `name` is required (Section 35 open decision #1, resolved with the user); `currency`/`timezone` default to `USD`/`UTC` if omitted
+- Request: `{"name": "...", ...optional: email/phone/address/currency/timezone/date_format}` — only `name` is required; a non-null `logo` is refused with `422` (logo links are retired - upload the image with `POST /organizations/{id}/logo` afterwards) (Section 35 open decision #1, resolved with the user); `currency`/`timezone` default to `USD`/`UTC` if omitted
 - Unknown/extra fields (e.g. `role`, `user_id`, `organization_id`) are rejected with `422`, not silently dropped — there's no way to specify a different owner or inject a role
 - `slug` is auto-generated from `name` (collision-handled with `-2`, `-3`, ... suffixes) — not accepted in the request
 - The `Organization` row and the creator's `Membership(role=owner)` row commit together in one transaction; a failure on either leaves neither persisted
+- A user may create at most `MAX_ORGANIZATIONS_PER_USER` organizations (default **5**, a product decision). Only organizations the user created count (`organizations.created_by_user_id`) — never ones joined through an invitation or where the user was later made Owner. The next one is refused with `403 ORGANIZATION_LIMIT_REACHED`, `details: {"limit": 5}`. The check locks the creator's own `users` row, so concurrent requests can't slip past it
 - `PATCH /organizations/{id}` now exists (see "Settings" above); there's still no separate `GET /organizations/{id}` - each membership in `GET /organizations` already carries its organization.
 
 **`GET /organizations` specifics (FD-014):**
@@ -1809,9 +2480,9 @@ to the current one is `422`. The current session stays signed in.
 - Listing the *members of* an organization is `GET /organizations/{id}/members` (see "Settings" above), gated by `MEMBERSHIP_MANAGE`
 
 **Registration (`POST /auth/register`) specifics:**
-- Request: `{"name": "...", "email": "...", "password": "..."}` — `password` is 8–128 characters, no forced complexity rules (follows NIST 800-63B rather than inventing a policy the spec doesn't specify)
+- Request: `{"email": "..."}` only. The name and password are set at `POST /auth/verify-email` — `password` is 8–128 characters, no forced complexity rules (follows NIST 800-63B rather than inventing a policy the spec doesn't specify)
 - Email is normalized (trimmed, lowercased) before uniqueness is checked or stored
-- Duplicate email → `409 EMAIL_ALREADY_REGISTERED`, checked via the database's own unique constraint (not a check-then-insert) so concurrent duplicate registrations can't both succeed
+- Always `202` with the same "check your email" body and no data, whether or not the address already has an account (no `409` any more - see "Email verification" above); the account is created by `POST /auth/verify-email`, where the database's unique constraint still decides a race between two confirmations
 - Response never includes `password_hash`
 
 **Login (`POST /auth/login`) specifics:**

@@ -9,6 +9,9 @@ from app.models.invoice import DiscountType, Invoice, InvoiceLineItem, InvoiceSt
 from app.models.membership import Membership, MembershipRole, MembershipStatus
 from app.models.notification import Notification
 from app.models.organization import Organization
+from app.models.password_reset_token import PasswordResetToken
+from app.models.pending_registration import PendingRegistration
+from app.models.organization_logo import LOGO_CONTENT_TYPES, OrganizationLogo
 from app.models.task import Task, TaskComment, TaskHistory, TaskPriority, TaskStatus
 from app.models.user import User, UserStatus
 
@@ -31,8 +34,12 @@ __all__ = [
     "MembershipRole",
     "MembershipStatus",
     "Notification",
+    "LOGO_CONTENT_TYPES",
     "Organization",
+    "PasswordResetToken",
+    "OrganizationLogo",
     "Payment",
+    "PendingRegistration",
     "RequestComment",
     "RequestHistory",
     "RequestPriority",

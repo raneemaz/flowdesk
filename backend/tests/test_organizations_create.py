@@ -1,4 +1,7 @@
+import re
+
 import pytest
+from sqlalchemy import event
 
 from app.extensions import db
 from app.models import Membership, MembershipRole, MembershipStatus, Organization, User
@@ -150,6 +153,42 @@ def test_duplicate_organization_names_get_distinct_auto_generated_slugs(client):
     assert first["slug"] != second["slug"]
 
 
+def test_pre_seeded_slug_chain_does_not_make_creation_walk_it_query_by_query(client, app):
+    """Anyone can pre-seed a long org, org-2, ..., org-N chain (orgs named
+    "org 2", "org 3", ...), and every name without ASCII letters or
+    digits falls back to the base "org". Creation must stay a bounded
+    number of queries however long that chain is: past the sequential
+    candidates the slug gets a random suffix instead of the next number."""
+    with app.app_context():
+        db.session.add_all(
+            [Organization(name="Org", slug="org")]
+            + [Organization(name=f"Org {n}", slug=f"org-{n}") for n in range(2, 151)]
+        )
+        db.session.commit()
+        engine = db.engine
+
+    csrf_token = _register_and_login(client)
+
+    organization_selects = []
+
+    def _record_organization_selects(conn, cursor, statement, parameters, context, executemany):
+        lowered = statement.lower()
+        if lowered.lstrip().startswith("select") and "from organizations" in lowered:
+            organization_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record_organization_selects)
+    try:
+        response = client.post(
+            "/api/v1/organizations", json={"name": "!!!"}, headers={"X-CSRF-Token": csrf_token}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record_organization_selects)
+
+    assert response.status_code == 201
+    assert re.fullmatch(r"org-[0-9a-f]{6}", response.get_json()["data"]["slug"])
+    assert len(organization_selects) <= 5
+
+
 def test_same_user_can_own_multiple_organizations(client, app):
     csrf_token = _register_and_login(client)
 
@@ -161,3 +200,69 @@ def test_same_user_can_own_multiple_organizations(client, app):
         memberships = db.session.query(Membership).filter_by(user_id=user.id).all()
         assert len(memberships) == 2
         assert all(m.role == MembershipRole.OWNER for m in memberships)
+
+
+# --- Per-user organization cap (product decision; F3/F5/F12/F13) -----------
+
+
+def _create(client, csrf_token, name):
+    return client.post("/api/v1/organizations", json={"name": name}, headers={"X-CSRF-Token": csrf_token})
+
+
+def test_a_user_can_create_five_organizations_and_the_sixth_is_refused(client, app):
+    csrf_token = _register_and_login(client, email="cap@example.com")
+
+    for index in range(5):
+        assert _create(client, csrf_token, f"Org {index}").status_code == 201
+    refused = _create(client, csrf_token, "Org 6")
+
+    assert refused.status_code == 403
+    body = refused.get_json()
+    assert body["success"] is False
+    assert body["error"]["code"] == "ORGANIZATION_LIMIT_REACHED"
+    assert body["error"]["details"] == {"limit": 5}
+    with app.app_context():
+        user = db.session.query(User).filter_by(email="cap@example.com").one()
+        assert db.session.query(Organization).filter_by(created_by_user_id=user.id).count() == 5
+
+
+def test_the_creator_is_recorded_on_the_organization(client, app):
+    csrf_token = _register_and_login(client, email="creator@example.com")
+    org = _create(client, csrf_token, "Created Org").get_json()["data"]
+
+    assert "created_by_user_id" not in org  # internal, not part of the public shape
+    with app.app_context():
+        user = db.session.query(User).filter_by(email="creator@example.com").one()
+        assert db.session.get(Organization, org["id"]).created_by_user_id == user.id
+
+
+def test_memberships_from_invitations_or_promotion_do_not_count_toward_the_cap(client, app):
+    """Only organizations the user created count - being an Owner of
+    organizations someone else created (via invitation or promotion)
+    must never use up the user's own allowance."""
+    csrf_token = _register_and_login(client, email="joiner@example.com")
+    with app.app_context():
+        joiner = db.session.query(User).filter_by(email="joiner@example.com").one()
+        for index in range(6):
+            org = Organization(name=f"Someone else's {index}", slug=f"someone-elses-{index}")
+            db.session.add(org)
+            db.session.flush()
+            db.session.add(
+                Membership(
+                    organization_id=org.id,
+                    user_id=joiner.id,
+                    role=MembershipRole.OWNER,
+                    status=MembershipStatus.ACTIVE,
+                )
+            )
+        db.session.commit()
+
+    assert _create(client, csrf_token, "My own org").status_code == 201
+
+
+def test_the_cap_is_configurable(client, app):
+    app.config["MAX_ORGANIZATIONS_PER_USER"] = 1
+    csrf_token = _register_and_login(client, email="cap-one@example.com")
+
+    assert _create(client, csrf_token, "Only Org").status_code == 201
+    assert _create(client, csrf_token, "Second Org").status_code == 403

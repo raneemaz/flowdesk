@@ -4,10 +4,12 @@ from pydantic import ValidationError
 from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission, PermissionScope
-from app.authz.service import can_manage_employee_profile
+from app.authz.service import can_change_employee_status, can_manage_employee_profile
 from app.employees.schemas import ListEmployeesQuery, UpdateEmployeeProfileRequest
 from app.employees.service import get_employee, get_target_membership_or_404, list_employees, update_employee_profile
 from app.errors import APIError, validation_error_details
+from app.extensions import db
+from app.models import EmployeeProfile, EmployeeStatus
 
 employees_bp = Blueprint("employees", __name__)
 
@@ -92,10 +94,23 @@ def patch_employee_profile(organization_id, membership_id):
             "Validation failed", status_code=422, code="VALIDATION_ERROR", details=validation_error_details(exc)
         )
 
+    fields = data.model_dump(exclude_unset=True)
+    # Suspending an Accountant is Owner-only (spec Section 35 #9). Only a
+    # real change is refused: the profile form re-sends the unchanged
+    # status alongside the fields a Manager may still edit.
+    if "status" in fields and not can_change_employee_status(g.current_membership, target_membership):
+        current = (
+            db.session.query(EmployeeProfile.status)
+            .filter_by(organization_id=organization_id, membership_id=membership_id)
+            .scalar()
+        ) or EmployeeStatus.ACTIVE
+        if fields["status"] != current:
+            raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
+
     profile = update_employee_profile(
         organization_id,
         membership_id,
-        data.model_dump(exclude_unset=True),
+        fields,
         actor_membership_id=g.current_membership.id,
     )
 

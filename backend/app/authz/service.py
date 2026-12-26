@@ -70,10 +70,39 @@ def check_scope_allows(
     raise ValueError(f"Unhandled PermissionScope: {scope!r}")  # pragma: no cover
 
 
+def can_view_financial_reports(role: MembershipRole) -> bool:
+    """Whether `role` may see organization-wide finance figures
+    (invoiced/collected/outstanding totals, revenue by day, invoice
+    distribution, recent payments) anywhere they are exposed - the
+    `/analytics/finance` JSON/CSV/PDF endpoints, the money fields of
+    `/analytics/overview` and its export, and the AI assistant's
+    finance tools. Resolves spec Section 35 #9 for finance analytics:
+    only roles granted `Permission.FINANCIAL_REPORTS_VIEW` (Owner and
+    Accountant in the matrix) qualify; `ANALYTICS_VIEW` alone is not
+    enough, so a Manager keeps every other analytics category but not
+    the money totals.
+
+    `role` must come from the caller's own server-resolved membership,
+    never from request input."""
+    return ROLE_PERMISSIONS[role][Permission.FINANCIAL_REPORTS_VIEW] != PermissionScope.NONE
+
+
 # The set of roles a Manager's LIMITED MEMBERSHIP_MANAGE scope reaches -
-# shared between can_assign_role (changing an existing member's role)
-# and can_invite_with_role (FD-016: inviting a new member with a role).
-_MANAGER_ASSIGNABLE_ROLES = {MembershipRole.EMPLOYEE, MembershipRole.ACCOUNTANT, MembershipRole.CUSTOMER_SUPPORT}
+# shared between can_assign_role (changing an existing member's role,
+# or removing/restoring their access) and can_invite_with_role (FD-016:
+# inviting a new member with a role, or cancelling such an invitation).
+# Accountant is deliberately NOT in it (product owner, 2026-12-25, spec
+# Section 35 #9): the Accountant role carries full financial access, so
+# only an Owner may grant it, take it away, or remove/restore an
+# Accountant's access. A Manager can therefore neither invite an
+# Accountant, promote anyone to Accountant, nor touch an existing
+# Accountant's role or access.
+_MANAGER_ASSIGNABLE_ROLES = {MembershipRole.EMPLOYEE, MembershipRole.CUSTOMER_SUPPORT}
+# A Manager's LIMITED EMPLOYEE_MANAGE reach (job title/department/
+# manager on the employee profile) still includes Accountants - those
+# fields grant no access. Changing an Accountant's profile *status*
+# (deactivating them) is Owner-only, see can_change_employee_status.
+_MANAGER_PROFILE_EDITABLE_ROLES = {MembershipRole.EMPLOYEE, MembershipRole.ACCOUNTANT, MembershipRole.CUSTOMER_SUPPORT}
 
 
 def can_invite_with_role(actor_membership: Membership, role: MembershipRole) -> bool:
@@ -83,8 +112,8 @@ def can_invite_with_role(actor_membership: Membership, role: MembershipRole) -> 
     existing target membership:
     - FULL (Owner): may invite any role.
     - LIMITED (Manager, "as granted"): may only invite
-      Employee/Accountant/CustomerSupport - can never invite a new
-      Owner or Manager.
+      Employee/CustomerSupport - can never invite a new Owner, Manager
+      or Accountant.
     - NONE: may never invite anyone.
     """
     scope = ROLE_PERMISSIONS[actor_membership.role][Permission.MEMBERSHIP_MANAGE]
@@ -107,9 +136,12 @@ def can_assign_role(actor_membership: Membership, target_membership: Membership,
     actor's role (see app.authz.permissions.ROLE_PERMISSIONS):
     - FULL (Owner): may assign any role to any other member.
     - LIMITED (Manager, "as granted"): may only act on a target whose
-      *current* role is Employee/Accountant/CustomerSupport, and may
-      only assign a *new* role from that same set - can never touch, or
-      create, an Owner or another Manager.
+      *current* role is Employee/CustomerSupport, and may only assign a
+      *new* role from that same set - can never touch, or create, an
+      Owner, another Manager or an Accountant. The current-role check
+      is what makes changing an existing Accountant's role, or
+      removing/restoring their access (app.organizations.settings.
+      update_member uses this same check), Owner-only.
     - NONE: may never change anyone's role.
 
     Defends itself against a cross-tenant mix-up rather than trusting
@@ -145,10 +177,11 @@ def can_manage_employee_profile(actor_membership: Membership, target_membership:
         self-escalation risk to guard against here the way
         can_assign_role does.
     - LIMITED (Manager): may only edit a target whose role is Employee/
-      Accountant/CustomerSupport - same reach as MEMBERSHIP_MANAGE's
-      LIMITED scope (_MANAGER_ASSIGNABLE_ROLES). A Manager's own role is
-      never in that set, so this also rules out a Manager editing their
-      own profile, or another Manager's, without a separate check.
+      Accountant/CustomerSupport (_MANAGER_PROFILE_EDITABLE_ROLES). A
+      Manager's own role is never in that set, so this also rules out a
+      Manager editing their own profile, or another Manager's, without a
+      separate check. Changing the *status* field is narrower still -
+      see can_change_employee_status.
     - NONE: may never edit anyone's profile.
 
     Same cross-tenant defense as can_assign_role: a target from a
@@ -162,5 +195,34 @@ def can_manage_employee_profile(actor_membership: Membership, target_membership:
     if scope == PermissionScope.FULL:
         return True
     if scope == PermissionScope.LIMITED:
-        return target_membership.role in _MANAGER_ASSIGNABLE_ROLES
+        return target_membership.role in _MANAGER_PROFILE_EDITABLE_ROLES
     return False
+
+
+def can_change_employee_status(actor_membership: Membership, target_membership: Membership) -> bool:
+    """Whether `actor_membership` may change `target_membership`'s
+    employee-profile status (e.g. deactivate them). Same as
+    can_manage_employee_profile, except that a Manager may not do it to
+    an Accountant: suspending an Accountant is Owner-only (product owner,
+    2026-12-25), like removing their access in update_member."""
+    if not can_manage_employee_profile(actor_membership, target_membership):
+        return False
+    scope = ROLE_PERMISSIONS[actor_membership.role][Permission.EMPLOYEE_MANAGE]
+    return scope == PermissionScope.FULL or target_membership.role in _MANAGER_ASSIGNABLE_ROLES
+
+
+def can_inviter_still_grant(inviter_membership: Membership | None, role: MembershipRole) -> bool:
+    """Checked when an invitation is accepted, for roles only an Owner
+    may grant (Owner, Manager, Accountant - everything outside
+    _MANAGER_ASSIGNABLE_ROLES): the person who sent it must still hold
+    an active membership that may invite that role. This stops a
+    pending Accountant invitation a Manager sent before Accountant
+    became Owner-only - or one from an Owner since demoted or removed -
+    from granting the role. Roles a Manager may grant are not
+    re-checked, so ordinary invitations keep working after their sender
+    leaves."""
+    if role in _MANAGER_ASSIGNABLE_ROLES:
+        return True
+    if inviter_membership is None or inviter_membership.status != MembershipStatus.ACTIVE:
+        return False
+    return can_invite_with_role(inviter_membership, role)

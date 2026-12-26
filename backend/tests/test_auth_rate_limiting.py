@@ -64,7 +64,7 @@ def test_register_is_rate_limited_per_ip(monkeypatch):
             "/api/v1/auth/register",
             json={"name": "Spammer", "email": f"spam-{i}@example.com", "password": "correct horse battery"},
         )
-        assert response.status_code == 201
+        assert response.status_code == 202
 
     throttled = client.post(
         "/api/v1/auth/register",

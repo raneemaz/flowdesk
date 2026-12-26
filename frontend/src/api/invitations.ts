@@ -1,6 +1,6 @@
 import { apiFetch } from "@/api/client";
-import type { InvitationPublic } from "@/types/invitation";
-import type { MembershipRole } from "@/types/organization";
+import type { InvitationPublic, MyInvitation } from "@/types/invitation";
+import type { MembershipPublic, MembershipRole } from "@/types/organization";
 
 export interface CreateInvitationInput {
   email: string;
@@ -34,4 +34,19 @@ export function cancelInvitation(organizationId: string, invitationId: string, c
     method: "DELETE",
     csrfToken,
   });
+}
+
+// --- The invited person's side ---------------------------------------------
+
+export function listMyInvitations(): Promise<MyInvitation[]> {
+  return apiFetch<MyInvitation[]>("/invitations/mine");
+}
+
+export function acceptMyInvitation(invitationId: string, csrfToken: string): Promise<MembershipPublic> {
+  return apiFetch<MembershipPublic>(`/invitations/${invitationId}/accept`, { method: "POST", csrfToken });
+}
+
+/** The emailed link: /invitations/accept?token=... */
+export function acceptInvitationToken(token: string, csrfToken: string): Promise<MembershipPublic> {
+  return apiFetch<MembershipPublic>("/invitations/accept", { method: "POST", body: { token }, csrfToken });
 }

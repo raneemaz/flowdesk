@@ -2,10 +2,11 @@ from flask import Blueprint, g, jsonify, request
 from pydantic import ValidationError
 
 from app.activity.schemas import ListActivityQuery
-from app.activity.service import list_activity
+from app.activity.service import list_activity, public_activity_dict
 from app.auth.decorators import login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
+from app.authz.service import can_view_financial_reports
 from app.errors import APIError, validation_error_details
 
 activity_bp = Blueprint("activity", __name__)
@@ -31,11 +32,13 @@ def get_activity(organization_id):
         per_page=query.per_page,
     )
     total_pages = (total + query.per_page - 1) // query.per_page if total else 0
+    # Money amounts in metadata are Owner/Accountant only (spec Section 35 #9).
+    include_finance = can_view_financial_reports(g.current_membership.role)
 
     body = {
         "success": True,
         "message": "Activity retrieved",
-        "data": [entry.to_public_dict() for entry in entries],
+        "data": [public_activity_dict(entry, include_finance=include_finance) for entry in entries],
         "meta": {"page": query.page, "per_page": query.per_page, "total": total, "total_pages": total_pages},
     }
     return jsonify(body), 200

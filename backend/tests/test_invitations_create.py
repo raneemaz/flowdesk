@@ -155,6 +155,30 @@ def test_manager_cannot_invite_an_owner(client, app):
     assert response.get_json()["error"]["code"] == "FORBIDDEN"
 
 
+def test_manager_cannot_invite_an_accountant(client, app):
+    """Accountant is Owner-only (product owner, 2026-12-25)."""
+    owner_csrf = _register_and_login(client, "owner-acct-inv@example.com")
+    org = _create_org(client, owner_csrf)
+    client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": owner_csrf})
+
+    csrf_token = _register_and_login(client, "manager-acct-inv@example.com")
+    _give_role(app, org["id"], "manager-acct-inv@example.com", MembershipRole.MANAGER)
+
+    response = _invite(client, csrf_token, org["id"], role="accountant")
+
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "FORBIDDEN"
+
+
+def test_owner_can_invite_an_accountant(client, app):
+    csrf_token = _register_and_login(client, "owner-acct-inv2@example.com")
+    org = _create_org(client, csrf_token)
+
+    response = _invite(client, csrf_token, org["id"], role="accountant")
+
+    assert response.status_code == 201
+
+
 def test_inviting_an_already_pending_email_returns_409(client, app):
     csrf_token = _register_and_login(client, "owner8@example.com")
     org = _create_org(client, csrf_token)
@@ -213,3 +237,117 @@ def test_invitation_email_is_normalized(client, app):
 
     assert response.status_code == 201
     assert response.get_json()["data"]["email"] == "mixed-case@example.com"
+
+
+# --- F3: invitation rate limits ---------------------------------------------
+# Rate limiting is off for the suite by default; these tests build their
+# own app with it on (see tests/test_auth_rate_limiting.py for why the
+# environment variable must be set before create_app).
+
+
+def _rate_limited_app(monkeypatch, **limits):
+    from app import create_app
+
+    monkeypatch.setenv("RATELIMIT_ENABLED", "true")
+    for name, value in limits.items():
+        monkeypatch.setenv(name, value)
+    return create_app("testing")
+
+
+def _clean_app(app):
+    with app.app_context():
+        db.session.query(Invitation).delete()
+        db.session.query(Membership).delete()
+        db.session.query(Organization).delete()
+        db.session.query(User).delete()
+        db.session.commit()
+
+
+def test_invitations_are_limited_per_inviter_across_their_organizations(monkeypatch):
+    app = _rate_limited_app(monkeypatch, INVITATION_RATE_LIMIT_PER_INVITER="3 per day")
+    client = app.test_client()
+    try:
+        csrf_token = _register_and_login(client, "owner-inviter-limit@example.com")
+        org_one = _create_org(client, csrf_token, name="Org One")
+        org_two = _create_org(client, csrf_token, name="Org Two")
+
+        assert _invite(client, csrf_token, org_one["id"], email="a@example.com").status_code == 201
+        assert _invite(client, csrf_token, org_one["id"], email="b@example.com").status_code == 201
+        assert _invite(client, csrf_token, org_two["id"], email="c@example.com").status_code == 201
+        throttled = _invite(client, csrf_token, org_two["id"], email="d@example.com")
+
+        assert throttled.status_code == 429
+        assert throttled.get_json()["error"]["code"] == "TOO_MANY_REQUESTS"
+    finally:
+        _clean_app(app)
+
+
+def test_invitations_are_limited_per_organization_across_its_members(monkeypatch):
+    app = _rate_limited_app(monkeypatch, INVITATION_RATE_LIMIT_PER_ORGANIZATION="2 per day")
+    client = app.test_client()
+    try:
+        owner_csrf = _register_and_login(client, "owner-org-limit@example.com")
+        org = _create_org(client, owner_csrf)
+        assert _invite(client, owner_csrf, org["id"], email="a@example.com").status_code == 201
+        assert _invite(client, owner_csrf, org["id"], email="b@example.com").status_code == 201
+
+        manager_csrf = _register_and_login(client, "manager-org-limit@example.com")
+        _give_role(app, org["id"], "manager-org-limit@example.com", MembershipRole.MANAGER)
+        throttled = _invite(client, manager_csrf, org["id"], email="c@example.com")
+
+        assert throttled.status_code == 429
+    finally:
+        _clean_app(app)
+
+
+def test_another_organization_cannot_use_up_an_organizations_invitation_quota(monkeypatch):
+    """The recipient limit belongs to the inviting organization: another
+    organization inviting (and re-inviting) the same address never stops
+    this organization from inviting it."""
+    app = _rate_limited_app(monkeypatch, INVITATION_RATE_LIMIT_PER_RECIPIENT="1 per day")
+    client = app.test_client()
+    try:
+        attacker_csrf = _register_and_login(client, "attacker-recipient@example.com")
+        attacker_org = _create_org(client, attacker_csrf, name="Attacker Org")
+        first = _invite(client, attacker_csrf, attacker_org["id"], email="target@example.com")
+        assert first.status_code == 201
+        client.delete(
+            f"/api/v1/organizations/{attacker_org['id']}/invitations/{first.get_json()['data']['id']}",
+            headers={"X-CSRF-Token": attacker_csrf},
+        )
+        assert _invite(client, attacker_csrf, attacker_org["id"], email="target@example.com").status_code == 429
+
+        victim_csrf = _register_and_login(client, "victim-recipient@example.com")
+        victim_org = _create_org(client, victim_csrf, name="Victim Org")
+        assert _invite(client, victim_csrf, victim_org["id"], email="target@example.com").status_code == 201
+    finally:
+        _clean_app(app)
+
+
+def test_refused_invitations_do_not_count_against_the_limits(monkeypatch):
+    app = _rate_limited_app(monkeypatch, INVITATION_RATE_LIMIT_PER_INVITER="1 per day")
+    client = app.test_client()
+    try:
+        csrf_token = _register_and_login(client, "owner-refused-limit@example.com")
+        org = _create_org(client, csrf_token)
+
+        assert _invite(client, csrf_token, org["id"], email="a@example.com", role="not-a-role").status_code == 422
+        assert _invite(client, csrf_token, org["id"], email="a@example.com").status_code == 201
+        assert _invite(client, csrf_token, org["id"], email="b@example.com").status_code == 429
+    finally:
+        _clean_app(app)
+
+
+def test_plus_and_dot_variants_share_the_recipient_limit(monkeypatch):
+    app = _rate_limited_app(monkeypatch, INVITATION_RATE_LIMIT_PER_RECIPIENT="1 per day")
+    client = app.test_client()
+    try:
+        csrf_token = _register_and_login(client, "owner-variant-limit@example.com")
+        org = _create_org(client, csrf_token)
+
+        assert _invite(client, csrf_token, org["id"], email="target.person@gmail.com").status_code == 201
+        assert _invite(client, csrf_token, org["id"], email="targetperson+1@gmail.com").status_code == 429
+        assert _invite(client, csrf_token, org["id"], email="Target.Person+x@googlemail.com").status_code == 429
+        assert _invite(client, csrf_token, org["id"], email="someone.else@gmail.com").status_code == 201
+    finally:
+        _clean_app(app)

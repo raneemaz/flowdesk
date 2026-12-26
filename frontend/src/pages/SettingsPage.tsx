@@ -5,6 +5,7 @@ import { canInviteEmployees } from "@/features/employees/permissions";
 import { AccountSettings } from "@/features/settings/AccountSettings";
 import { LegalSettings } from "@/features/settings/LegalSettings";
 import { MembersSettings } from "@/features/settings/MembersSettings";
+import { OrganizationLogoSettings } from "@/features/settings/OrganizationLogoSettings";
 import { OrganizationSettings } from "@/features/settings/OrganizationSettings";
 import { cn } from "@/lib/utils";
 
@@ -53,7 +54,10 @@ export function SettingsPage() {
         </nav>
 
         {current === "organization" && activeMembership && (
-          <OrganizationSettings organization={activeMembership.organization} role={activeMembership.role} />
+          <>
+            <OrganizationSettings organization={activeMembership.organization} role={activeMembership.role} />
+            <OrganizationLogoSettings organization={activeMembership.organization} role={activeMembership.role} />
+          </>
         )}
         {current === "members" && activeMembership && (
           <MembersSettings organizationId={activeMembership.organization.id} viewerRole={activeMembership.role} />

@@ -15,6 +15,7 @@ const AIReportDetailPage = lazy(() => import("@/pages/AIReportDetailPage").then(
 const AIReportsPage = lazy(() => import("@/pages/AIReportsPage").then((m) => ({ default: m.AIReportsPage })));
 const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage })));
 const CreateOrganizationPage = lazy(() => import("@/pages/CreateOrganizationPage").then((m) => ({ default: m.CreateOrganizationPage })));
+const AcceptInvitationPage = lazy(() => import("@/pages/AcceptInvitationPage").then((m) => ({ default: m.AcceptInvitationPage })));
 const CustomerDetailPage = lazy(() => import("@/pages/CustomerDetailPage").then((m) => ({ default: m.CustomerDetailPage })));
 const CustomerListPage = lazy(() => import("@/pages/CustomerListPage").then((m) => ({ default: m.CustomerListPage })));
 const DepartmentsPage = lazy(() => import("@/pages/DepartmentsPage").then((m) => ({ default: m.DepartmentsPage })));
@@ -39,6 +40,11 @@ const TaskBoardPage = lazy(() => import("@/pages/TaskBoardPage").then((m) => ({ 
 const TaskCalendarPage = lazy(() => import("@/pages/TaskCalendarPage").then((m) => ({ default: m.TaskCalendarPage })));
 const TaskDetailPage = lazy(() => import("@/pages/TaskDetailPage").then((m) => ({ default: m.TaskDetailPage })));
 const TaskListPage = lazy(() => import("@/pages/TaskListPage").then((m) => ({ default: m.TaskListPage })));
+const VerifyEmailPage = lazy(() => import("@/pages/VerifyEmailPage").then((m) => ({ default: m.VerifyEmailPage })));
+const ForgotPasswordPage = lazy(() =>
+  import("@/pages/ForgotPasswordPage").then((m) => ({ default: m.ForgotPasswordPage })),
+);
+const ResetPasswordPage = lazy(() => import("@/pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })));
 
 function standalone(page: ReactNode) {
   return <Suspense fallback={<AuthPageSkeleton />}>{page}</Suspense>;
@@ -48,6 +54,9 @@ export const router = createBrowserRouter([
   { path: "/welcome", element: standalone(<LandingPage />) },
   { path: "/login", element: standalone(<LoginPage />) },
   { path: "/register", element: standalone(<RegisterPage />) },
+  { path: "/verify-email", element: standalone(<VerifyEmailPage />) },
+  { path: "/forgot-password", element: standalone(<ForgotPasswordPage />) },
+  { path: "/reset-password", element: standalone(<ResetPasswordPage />) },
   { path: "/privacy", element: standalone(<PrivacyPolicyPage />) },
   { path: "/terms", element: standalone(<TermsPage />) },
   {
@@ -58,6 +67,7 @@ export const router = createBrowserRouter([
         children: [
           { path: "/", element: <HomePage /> },
           { path: "/organizations/new", element: <CreateOrganizationPage /> },
+          { path: "/invitations/accept", element: <AcceptInvitationPage /> },
           { path: "/employees", element: <EmployeeDirectoryPage /> },
           { path: "/employees/:membershipId", element: <EmployeeProfilePage /> },
           { path: "/departments", element: <DepartmentsPage /> },

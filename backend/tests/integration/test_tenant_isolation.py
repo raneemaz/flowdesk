@@ -436,17 +436,25 @@ def test_two_organizations_full_workflows_never_leak_into_each_others_lists_or_a
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr("app.ai.service.build_default_provider", lambda: _FakeProvider())
-        report_a = client.post(
+        job_a = client.post(
             f"/api/v1/organizations/{org_a['org_id']}/ai-reports/generate",
             json={"period": "custom", "period_start": TODAY, "period_end": TODAY},
             headers={"X-CSRF-Token": owner_a_csrf},
         ).get_json()["data"]
+        report_a = client.get(f"/api/v1/organizations/{org_a['org_id']}/ai-jobs/{job_a['id']}").get_json()["data"][
+            "result"
+        ]["report"]
         owner_b_csrf = _login(client, "owner-b@flowdesk-isolation.example.com")
-        report_b = client.post(
+        job_b = client.post(
             f"/api/v1/organizations/{org_b['org_id']}/ai-reports/generate",
             json={"period": "custom", "period_start": TODAY, "period_end": TODAY},
             headers={"X-CSRF-Token": owner_b_csrf},
         ).get_json()["data"]
+        report_b = client.get(f"/api/v1/organizations/{org_b['org_id']}/ai-jobs/{job_b['id']}").get_json()["data"][
+            "result"
+        ]["report"]
+        # Neither owner can read the other organization's job.
+        assert client.get(f"/api/v1/organizations/{org_a['org_id']}/ai-jobs/{job_a['id']}").status_code == 404
 
     owner_a_csrf = _login(client, "owner-a@flowdesk-isolation.example.com")
     ai_reports_a = client.get(

@@ -865,17 +865,19 @@ Do not start with authentication or the dashboard — start with **FD-001** and 
 The agent must not invent these — they're deliberate decision points for the product owner:
 
 1. Exact required business-profile fields for an organization.
-2. Whether registration requires email verification in V1.
-3. Final authentication mechanism and deployment-specific CSRF/session configuration.
+2. Whether registration requires email verification in V1. **Decided: required before use** - email-first sign-up: sign-up takes only the address, and the account exists only once its single-use, expiring emailed link is confirmed, where the name and password are chosen; sign-up answers identically for new and existing addresses; unconfirmed sign-ups reserve nothing and expire after 24 hours; existing accounts are treated as verified, and a password reset by email reclaims an address someone else used earlier (see docs/API.md, Authentication).
+3. Final authentication mechanism and deployment-specific CSRF/session configuration. **Decided (bot defence, with #13): Cloudflare Turnstile required in production for sign-up and login, plus, after repeated failures for an account, a separate Managed challenge widget and a short capped delay (never a lockout); behind Cloudflare the origin only accepts requests carrying a Cloudflare-added secret header** (see docs/API.md, Authentication).
 4. Invitation delivery provider and email templates.
 5. Currency policy — single default currency per organization, or multi-currency invoices.
 6. Tax/discount rules and rounding precision for invoices.
 7. Whether issued invoices can only be voided, or also corrected via credit-note-like records.
 8. Whether employees may create tasks, or only update ones assigned to them.
 9. Exact permissions wherever the baseline matrix says "limited" or "as explicitly granted."
+   - *Partly resolved by the product owner (2026-12-25), finance only:* finance figures (invoiced, collected, outstanding, revenue, payment and invoice amounts) are visible to **Owner and Accountant only**, everywhere - finance analytics and its exports, the overview's money totals, the AI assistant's finance tools, the finance parts of AI Reports, and amounts in the activity log. Managers keep every other analytics view and AI Reports (with finance withheld). The other "limited" scopes are as recorded in `backend/app/authz/permissions.py`.
+   - *Also resolved by the product owner (2026-12-25):* only an **Owner** may assign the Accountant role. A Manager can't invite an Accountant, promote anyone to Accountant, change an existing Accountant's role, or remove, restore or suspend an Accountant's access. A Manager may still edit an Accountant's job title, department and manager. A pending Accountant invitation can only be accepted while the person who sent it is still an active Owner.
 10. Data retention/deletion policy for organizations, customers, invoices, and audit logs.
-11. Weekly-report day/time and behavior when an organization has insufficient data.
-12. AI provider, budget limits, privacy terms, and model selection.
+11. Weekly-report day/time and behavior when an organization has insufficient data. *(Decided: Monday 06:00 in each organization's own timezone, covering the preceding week; organizations with no task, customer-request, payment or new-invoice activity in that week are skipped and logged - see docs/API.md, "Scheduled AI reports".)*
+12. AI provider, budget limits, privacy terms, and model selection. *(Decided: Anthropic, default model claude-haiku-5-5; monthly AI budgets counted in requests and tokens - per member (20% of the organization's), per organization (default 500 requests / 2M tokens), per account across all organizations it owns of record - the creator while still an Owner, otherwise the longest-standing Owner (2x), and a deployment-wide ceiling - with headroom reserved for the weekly report; interactive AI runs as background jobs on the Celery worker with per-user and per-organization in-flight limits and one deadline per job; at most 5 organizations created per user - see docs/API.md, "AI jobs" and "AI limits".)*
 13. Production hosting choices, domains, backup retention, and recovery objectives.
 
 ## 36. Why this project is a strong portfolio piece

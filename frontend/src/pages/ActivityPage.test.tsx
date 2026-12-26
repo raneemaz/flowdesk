@@ -40,6 +40,7 @@ function entry(overrides: Partial<ActivityLogPublic>): ActivityLogPublic {
     entity_id: "t1",
     metadata: {},
     created_at: "2026-11-27T09:30:00Z",
+    amounts_hidden: false,
     ...overrides,
   };
 }
@@ -92,6 +93,36 @@ describe("ActivityPage", () => {
     expect(screen.getByText("Ada changed Bea’s role from Employee to Manager")).toBeInTheDocument();
     expect(screen.getByText("Ada updated the organization’s phone, timezone")).toBeInTheDocument();
     expect(screen.getByText("A former member: something new")).toBeInTheDocument();
+  });
+
+  it("describes a payment without an amount when the backend withheld it (Manager)", async () => {
+    // Spec Section 35 #9: money amounts are Owner/Accountant only. The
+    // backend drops metadata.amount and sets amounts_hidden; the entry
+    // itself is still listed.
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([
+      { organization: ORG, role: "manager", status: "active", joined_at: "now" },
+    ]);
+    vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({
+      employees: [{ membership_id: "m1", name: "Ada", role: "owner", status: "active" }],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(activityApi, "listActivity").mockResolvedValue({
+      entries: [
+        entry({
+          action: "payment_recorded",
+          entity_type: "payment",
+          entity_id: "p1",
+          metadata: { invoice_id: "i1" },
+          amounts_hidden: true,
+        }),
+      ],
+      meta: { page: 1, per_page: 20, total: 1, total_pages: 1 },
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole("link", { name: "Ada recorded a payment" })).toHaveAttribute("href", "/invoices/i1");
   });
 
   it("pages through older entries", async () => {

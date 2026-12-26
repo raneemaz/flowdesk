@@ -622,6 +622,66 @@ def test_accountant_sees_only_financial_entity_types(client, app):
     assert body["data"][0]["entity_type"] == "invoice"
 
 
+def _log_money_entries(app, org_id):
+    with app.app_context():
+        log_activity(
+            uuid.UUID(org_id), None, "invoice_created", "invoice", uuid.uuid4(),
+            metadata={"invoice_number": "INV-0001", "total": "250.00"},
+        )
+        log_activity(
+            uuid.UUID(org_id), None, "payment_recorded", "payment", uuid.uuid4(),
+            metadata={"amount": "100.00", "invoice_id": "11111111-1111-1111-1111-111111111111"},
+        )
+        log_activity(uuid.UUID(org_id), None, "task_created", "task", uuid.uuid4(), metadata={"title": "Payroll"})
+        db.session.commit()
+
+
+def test_manager_sees_financial_entries_without_amounts(client, app):
+    """Spec Section 35 #9: money amounts are Owner/Accountant only. A
+    Manager still sees that an invoice was created or a payment
+    recorded, but not the total/amount."""
+    csrf_token = _register_and_login(client, "ownerMoneyM@example.com")
+    org = _create_org(client, csrf_token)
+    _register_and_login(client, "managerMoneyM@example.com", name="Manager M")
+    _give_role(app, org["id"], "managerMoneyM@example.com", MembershipRole.MANAGER)
+    _log_money_entries(app, org["id"])
+    manager_csrf = _login(client, "managerMoneyM@example.com")
+
+    response = client.get(f"/api/v1/organizations/{org['id']}/activity", headers={"X-CSRF-Token": manager_csrf})
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["meta"]["total"] == 3
+    by_action = {entry["action"]: entry for entry in body["data"]}
+    assert by_action["invoice_created"]["metadata"] == {"invoice_number": "INV-0001"}
+    assert by_action["invoice_created"]["amounts_hidden"] is True
+    assert by_action["payment_recorded"]["metadata"] == {"invoice_id": "11111111-1111-1111-1111-111111111111"}
+    assert by_action["payment_recorded"]["amounts_hidden"] is True
+    assert by_action["task_created"]["metadata"] == {"title": "Payroll"}
+    assert by_action["task_created"]["amounts_hidden"] is False
+    assert "250.00" not in response.get_data(as_text=True)
+    assert "100.00" not in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("role", [MembershipRole.OWNER, MembershipRole.ACCOUNTANT])
+def test_owner_and_accountant_still_see_activity_amounts(client, app, role):
+    csrf_token = _register_and_login(client, f"ownerMoney-{role.value}@example.com")
+    org = _create_org(client, csrf_token)
+    _log_money_entries(app, org["id"])
+    viewer_csrf = csrf_token
+    if role == MembershipRole.ACCOUNTANT:
+        _register_and_login(client, "accountantMoney@example.com", name="Accountant")
+        _give_role(app, org["id"], "accountantMoney@example.com", MembershipRole.ACCOUNTANT)
+        viewer_csrf = _login(client, "accountantMoney@example.com")
+
+    response = client.get(f"/api/v1/organizations/{org['id']}/activity", headers={"X-CSRF-Token": viewer_csrf})
+
+    by_action = {entry["action"]: entry for entry in response.get_json()["data"]}
+    assert by_action["invoice_created"]["metadata"]["total"] == "250.00"
+    assert by_action["invoice_created"]["amounts_hidden"] is False
+    assert by_action["payment_recorded"]["metadata"]["amount"] == "100.00"
+
+
 def test_customer_support_sees_only_customer_entity_types(client, app):
     csrf_token = _register_and_login(client, "ownerD@example.com")
     org = _create_org(client, csrf_token)

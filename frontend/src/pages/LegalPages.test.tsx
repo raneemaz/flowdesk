@@ -99,7 +99,7 @@ describe("legal pages", () => {
 
   it("tells people signing up that they agree to the terms", () => {
     renderAt("/register");
-    const notice = screen.getByText(/By creating an account, you agree to the/);
+    const notice = screen.getByText(/By continuing, you agree to the/);
     expect(notice).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Terms of Service" })[0]).toHaveAttribute("href", "/terms");
     expect(screen.getAllByRole("link", { name: "Privacy Policy" })[0]).toHaveAttribute("href", "/privacy");

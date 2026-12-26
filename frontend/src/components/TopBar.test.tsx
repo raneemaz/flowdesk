@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 import * as authApi from "@/api/auth";
+import { ApiError } from "@/api/client";
 import * as notificationsApi from "@/api/notifications";
 import * as organizationsApi from "@/api/organizations";
 import { TopBar } from "@/components/TopBar";
@@ -75,5 +76,20 @@ describe("TopBar", () => {
     expect(await screen.findByRole("button", { name: "Log out" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Current organization")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Notifications/ })).not.toBeInTheDocument();
+  });
+
+  it("says so and keeps the user signed in when the server could not end the session", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([]);
+    vi.spyOn(authApi, "getCsrfToken").mockResolvedValue("server-token");
+    vi.spyOn(authApi, "logout").mockRejectedValue(new ApiError(0, "TIMEOUT", "timed out", {}));
+
+    renderTopBar();
+    await waitFor(() => expect(screen.getByTestId("topbar-user")).toHaveTextContent("Ada"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Log out failed");
+    expect(screen.getByTestId("topbar-user")).toHaveTextContent("Ada");
   });
 });

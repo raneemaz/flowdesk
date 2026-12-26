@@ -17,10 +17,13 @@ from app.authz.service import can_assign_role
 from app.errors import APIError
 from app.extensions import db
 from app.models import Membership, MembershipRole, MembershipStatus, Organization
+from app.organizations.logo import clear_logo, reject_logo_url
 
 # What a Manager's LIMITED ORGANIZATION_SETTINGS_MANAGE scope may change
 # (app/authz/permissions.py's own comment on that scope). Name, currency
-# and timezone are identity/financial-impacting, so Owner-only.
+# and timezone are identity/financial-impacting, so Owner-only. "logo"
+# here only means `logo: null` (remove the logo); the image itself is
+# uploaded through app.organizations.logo, which applies the same scope.
 MANAGER_EDITABLE_FIELDS = {"logo", "email", "phone", "address", "date_format"}
 # NOT NULL columns: an explicit null for these is a validation error.
 _REQUIRED_FIELDS = {"name", "currency", "timezone"}
@@ -49,8 +52,18 @@ def update_organization(actor_membership: Membership, scope: PermissionScope, fi
     if fields.get("currency") is not None and not fields["currency"].isalpha():
         raise _validation_error({"currency": "Use a 3-letter currency code, such as USD."})
 
+    fields = dict(fields)
+    clear_requested = False
+    if "logo" in fields:
+        # Logo URLs are retired (security report F4/F16): a string is a
+        # 422 pointing at the upload endpoint; null removes the logo.
+        reject_logo_url(fields.pop("logo"))
+        clear_requested = True
+
     organization = actor_membership.organization
     changed = []
+    if clear_requested and clear_logo(organization):
+        changed.append("logo")
     for field, value in fields.items():
         before = getattr(organization, field)
         setattr(organization, field, value)  # model validators normalize (e.g. currency upper-case)
@@ -102,7 +115,8 @@ def update_member(
 ) -> Membership:
     """Role changes and access removal/restoration share one reach rule,
     can_assign_role: never yourself; a Manager only among Employee/
-    Accountant/Customer Support. Removing access sets the membership
+    Customer Support (Accountant is Owner-only since 2026-12-25, so a
+    Manager can't grant it or touch an existing Accountant). Removing access sets the membership
     inactive (get_active_membership_or_404 then refuses every request
     they make in this organization) - nothing they created is deleted,
     and it can be restored. The organization always keeps at least one

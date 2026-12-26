@@ -1,11 +1,12 @@
-from flask import Blueprint, Response, g, jsonify, request
+from flask import Blueprint, Response, current_app, g, jsonify, request
 from pydantic import ValidationError
 
 from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
 from app.errors import APIError, validation_error_details
-from app.invoices.pdf import generate_invoice_pdf
+from app.extensions import current_user_key, limiter
+from app.invoices.pdf import build_invoice_pdf_html, render_html_to_pdf
 from app.invoices.schemas import (
     CreateInvoiceRequest,
     FinancialSummaryQuery,
@@ -22,6 +23,7 @@ from app.invoices.service import (
     list_invoices,
     update_invoice,
 )
+from app.work_slots import pdf_render_admission
 
 invoices_bp = Blueprint("invoices", __name__)
 
@@ -154,10 +156,28 @@ def get_invoice_line_items(organization_id, invoice_id):
 @invoices_bp.route("/organizations/<uuid:organization_id>/invoices/<uuid:invoice_id>/pdf", methods=["GET"])
 @login_required
 @require_permission(Permission.INVOICE_PAYMENT_MANAGE)
+# Rendering is CPU-heavy (security report F16): capped per account here,
+# then admission control (app/work_slots.py) and a killable, time-limited
+# render (app/invoices/pdf.py). No CSRF check: a read-only GET opened by a
+# plain link.
+@limiter.limit(lambda: current_app.config["INVOICE_PDF_RATE_LIMIT"], key_func=current_user_key)
 def get_invoice_pdf(organization_id, invoice_id):
+    config = current_app.config
     invoice = get_invoice(organization_id, invoice_id, g.current_membership.organization.timezone)
 
-    pdf_bytes = generate_invoice_pdf(invoice, g.current_membership.organization)
+    # Size guard first (cheap, no slot needed): 422 INVOICE_PDF_TOO_LARGE.
+    html_content = build_invoice_pdf_html(
+        invoice,
+        g.current_membership.organization,
+        max_line_items=config["INVOICE_PDF_MAX_LINE_ITEMS"],
+        max_html_bytes=config["INVOICE_PDF_MAX_HTML_BYTES"],
+    )
+    with pdf_render_admission(g.current_user.id, organization_id):
+        pdf_bytes = render_html_to_pdf(
+            html_content,
+            timeout_seconds=config["INVOICE_PDF_RENDER_TIMEOUT_SECONDS"],
+            memory_mb=config["INVOICE_PDF_RENDER_MEMORY_MB"],
+        )
 
     response = Response(pdf_bytes, mimetype="application/pdf")
     response.headers["Content-Disposition"] = f'inline; filename="{invoice.invoice_number}.pdf"'

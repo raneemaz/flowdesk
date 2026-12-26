@@ -36,6 +36,8 @@ class APIError(Exception):
         self.status_code = status_code
         self.code = code or _HTTP_STATUS_CODES.get(status_code, "ERROR")
         self.details = details or {}
+        # Extra response headers (e.g. Retry-After); optional.
+        self.headers = {}
 
 
 def _error_response(code, message, details, status_code):
@@ -57,7 +59,10 @@ def validation_error_details(exc) -> dict:
 def register_error_handlers(app):
     @app.errorhandler(APIError)
     def handle_api_error(err):
-        return _error_response(err.code, err.message, err.details, err.status_code)
+        response, status = _error_response(err.code, err.message, err.details, err.status_code)
+        for name, value in (getattr(err, "headers", None) or {}).items():
+            response.headers[name] = value
+        return response, status
 
     @app.errorhandler(HTTPException)
     def handle_http_exception(err):
