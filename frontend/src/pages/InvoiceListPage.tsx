@@ -12,7 +12,9 @@ import { Select } from "@/components/ui/select";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { STATUS_LABELS, STATUS_OPTIONS } from "@/features/invoices/constants";
 import { canManageInvoices, canViewFinancialReports } from "@/features/invoices/permissions";
-import type { InvoiceStatus } from "@/types/invoice";
+import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
+import { formatMoney } from "@/lib/money";
+import type { CurrencyTotals, InvoiceStatus } from "@/types/invoice";
 
 const PER_PAGE = 20;
 
@@ -90,11 +92,18 @@ export function InvoiceListPage() {
         </div>
 
         {canSeeFinancials && summary && (
-          <div className="grid grid-cols-2 gap-3 rounded-md border border-border bg-card p-4 sm:grid-cols-4">
-            <SummaryStat label="Invoiced" value={summary.total_invoiced} />
-            <SummaryStat label="Collected" value={summary.total_collected} />
-            <SummaryStat label="Outstanding" value={summary.outstanding_balance} />
-            <SummaryStat label="Overdue invoices" value={String(summary.overdue_invoice_count)} />
+          <div className="rounded-md border border-border bg-card p-4">
+            <PerCurrencyStats
+              rows={summary.currency_totals}
+              items={SUMMARY_ITEMS}
+              gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-4"
+              renderStat={(label, value, key) => <SummaryStat key={key} label={label} value={value} />}
+              extra={
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <SummaryStat label="Overdue invoices" value={String(summary.overdue_invoice_count)} />
+                </div>
+              }
+            />
           </div>
         )}
 
@@ -199,7 +208,7 @@ export function InvoiceListPage() {
                     <td className="px-4 py-2">{STATUS_LABELS[invoice.status]}</td>
                     <td className="px-4 py-2">{invoice.due_date ?? "—"}</td>
                     <td className="px-4 py-2">
-                      {invoice.currency} {invoice.total}
+                      {formatMoney(invoice.total, invoice.currency)}
                     </td>
                   </tr>
                 ))}
@@ -231,6 +240,12 @@ export function InvoiceListPage() {
     </div>
   );
 }
+
+const SUMMARY_ITEMS = [
+  { label: "Invoiced", value: (row: CurrencyTotals) => row.total_invoiced },
+  { label: "Collected", value: (row: CurrencyTotals) => row.total_collected },
+  { label: "Outstanding", value: (row: CurrencyTotals) => row.outstanding_balance },
+];
 
 function SummaryStat({ label, value }: { label: string; value: string }) {
   return (

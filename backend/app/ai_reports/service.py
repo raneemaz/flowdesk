@@ -156,7 +156,7 @@ def generate_and_store_report(
     return save_ai_report(organization.id, report_type, generated.metrics_snapshot, generated.output)
 
 
-_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected")
+_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected", "money_by_currency")
 _NON_FINANCE_NARRATIVE_FIELDS = ("business_overview", "employee_productivity", "operational_problems")
 
 

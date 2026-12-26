@@ -80,6 +80,10 @@ export function mockEveryDashboardDependency() {
     period_start: "2026-01-01",
     period_end: "2026-01-31",
     monthly_revenue_collected: "0.00",
+    currency: "USD",
+    currency_totals: [
+      { currency: "USD", total_invoiced: "0.00", total_collected: "0.00", outstanding_balance: "0.00", monthly_revenue_collected: "0.00" },
+    ],
     recent_payments: [],
   });
   vi.spyOn(aiReportsApi, "listAIReports").mockResolvedValue({ reports: [], meta: EMPTY_PAGE_META });
@@ -95,6 +99,7 @@ export function mockEveryDashboardDependency() {
     open_requests: 0,
     monthly_invoiced: "0.00",
     monthly_collected: "0.00",
+    money_by_currency: [{ currency: "USD", invoiced: "0.00", collected: "0.00" }],
   });
   vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
   vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
@@ -106,6 +111,10 @@ export function mockEveryDashboardDependency() {
     period_start: "2026-01-01",
     period_end: "2026-01-31",
     monthly_revenue_collected: "0.00",
+    currency: "USD",
+    currency_totals: [
+      { currency: "USD", total_invoiced: "0.00", total_collected: "0.00", outstanding_balance: "0.00", monthly_revenue_collected: "0.00" },
+    ],
     recent_payments: [],
     revenue_by_day: [],
     invoice_distribution: {},

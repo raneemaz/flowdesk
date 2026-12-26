@@ -16,6 +16,12 @@ export interface PaymentPublic {
   created_at: string;
 }
 
+/** A payment plus its invoice's currency, as listed in financial
+ * summaries across invoices (F-01). */
+export interface PaymentWithCurrency extends PaymentPublic {
+  currency: string;
+}
+
 export interface PaymentRecordedData {
   payment: PaymentPublic;
   invoice: InvoicePublic;

@@ -14,6 +14,7 @@ from sqlalchemy.orm import joinedload
 from app.activity.service import log_activity
 from app.authz.permissions import PermissionScope
 from app.authz.service import can_assign_role
+from app.currencies import ISO_4217_CODES
 from app.errors import APIError
 from app.extensions import db
 from app.models import Membership, MembershipRole, MembershipStatus, Organization
@@ -49,8 +50,9 @@ def update_organization(actor_membership: Membership, scope: PermissionScope, fi
         raise _validation_error({field: "This field is required." for field in missing})
     if fields.get("timezone") is not None and fields["timezone"] not in available_timezones():
         raise _validation_error({"timezone": "Unknown timezone."})
-    if fields.get("currency") is not None and not fields["currency"].isalpha():
-        raise _validation_error({"currency": "Use a 3-letter currency code, such as USD."})
+    if fields.get("currency") is not None and fields["currency"].strip().upper() not in ISO_4217_CODES:
+        # F-17: a real ISO 4217 code, not just three letters.
+        raise _validation_error({"currency": "Use an ISO 4217 currency code, such as USD or EUR."})
 
     fields = dict(fields)
     clear_requested = False

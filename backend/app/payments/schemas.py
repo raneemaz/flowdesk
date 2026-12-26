@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.limits import FREE_TEXT_MAX_LENGTH
+
 
 class CreatePaymentRequest(BaseModel):
     """FD-043: body for POST .../invoices/{invoice_id}/payments.
@@ -17,7 +19,7 @@ class CreatePaymentRequest(BaseModel):
     payment_date: date
     method: str = Field(min_length=1, max_length=50)
     reference: str | None = Field(default=None, max_length=255)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     idempotency_key: str = Field(min_length=1, max_length=255)
 
 

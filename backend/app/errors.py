@@ -10,7 +10,7 @@ JSON responses by hand.
 """
 import json
 
-from flask import jsonify
+from flask import jsonify, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.wrappers import Response as WerkzeugResponse
 
@@ -21,6 +21,7 @@ _HTTP_STATUS_CODES = {
     404: "NOT_FOUND",
     405: "METHOD_NOT_ALLOWED",
     409: "CONFLICT",
+    413: "PAYLOAD_TOO_LARGE",
     422: "UNPROCESSABLE_ENTITY",
     429: "TOO_MANY_REQUESTS",
     500: "INTERNAL_SERVER_ERROR",
@@ -68,6 +69,11 @@ def register_error_handlers(app):
     def handle_http_exception(err):
         code = _HTTP_STATUS_CODES.get(err.code, "HTTP_ERROR")
         message = err.description or err.name
+        if err.code == 413:
+            # F-13: Werkzeug's default text is about "the data value
+            # transmitted"; say what the limit is instead.
+            limit = request.max_content_length
+            message = f"The request is too large. The limit is {limit // 1024} KB." if limit else "The request is too large."
         return _error_response(code, message, {}, err.code)
 
     @app.errorhandler(Exception)

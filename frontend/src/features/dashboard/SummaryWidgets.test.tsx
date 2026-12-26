@@ -85,8 +85,12 @@ describe("InvoicesPaymentsSummary", () => {
       period_start: "2026-01-01",
       period_end: "2026-01-31",
       monthly_revenue_collected: "2000.00",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "10000.00", total_collected: "7000.00", outstanding_balance: "3000.00", monthly_revenue_collected: "2000.00" },
+      ],
       recent_payments: [
-        { id: "p1", invoice_id: "i1", amount: "500.00", payment_date: "2026-01-10", method: "bank_transfer", reference: null, notes: null, idempotency_key: "k1", recorded_by: "m1", created_at: "now" },
+        { id: "p1", invoice_id: "i1", amount: "500.00", currency: "USD", payment_date: "2026-01-10", method: "bank_transfer", reference: null, notes: null, idempotency_key: "k1", recorded_by: "m1", created_at: "now" },
       ],
       revenue_by_day: [],
       invoice_distribution: {},
@@ -94,10 +98,10 @@ describe("InvoicesPaymentsSummary", () => {
 
     renderWithProviders(<InvoicesPaymentsSummary organizationId="org-1" />);
 
-    expect(await screen.findByText("10000.00")).toBeInTheDocument();
-    expect(screen.getByText("7000.00")).toBeInTheDocument();
-    expect(screen.getByText("3000.00")).toBeInTheDocument();
-    expect(screen.getByText("500.00")).toBeInTheDocument();
+    expect(await screen.findByText("$10,000.00")).toBeInTheDocument();
+    expect(screen.getByText("$7,000.00")).toBeInTheDocument();
+    expect(screen.getByText("$3,000.00")).toBeInTheDocument();
+    expect(screen.getByText("$500.00")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View invoices →" })).toHaveAttribute("href", "/invoices");
   });
 
@@ -110,6 +114,10 @@ describe("InvoicesPaymentsSummary", () => {
       period_start: "2026-01-01",
       period_end: "2026-01-31",
       monthly_revenue_collected: "0",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "0", total_collected: "0", outstanding_balance: "0", monthly_revenue_collected: "0" },
+      ],
       recent_payments: [],
       revenue_by_day: [],
       invoice_distribution: {},

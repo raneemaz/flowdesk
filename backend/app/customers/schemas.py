@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import CustomerStatus
 
 
@@ -16,8 +17,8 @@ class CreateCustomerRequest(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     company: str | None = Field(default=None, max_length=255)
-    address: str | None = None
-    notes: str | None = None
+    address: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
+    notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
 
 
 class ListCustomersQuery(BaseModel):
@@ -49,8 +50,8 @@ class UpdateCustomerRequest(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     company: str | None = Field(default=None, max_length=255)
-    address: str | None = None
-    notes: str | None = None
+    address: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
+    notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     status: CustomerStatus | None = None
 
     @model_validator(mode="after")

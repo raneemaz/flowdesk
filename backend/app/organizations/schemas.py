@@ -1,5 +1,7 @@
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.currencies import normalize_currency
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import MembershipRole, MembershipStatus
 
 
@@ -16,10 +18,16 @@ class CreateOrganizationRequest(BaseModel):
     logo: str | None = Field(default=None, max_length=2048)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     timezone: str | None = Field(default=None, max_length=64)
     date_format: str | None = Field(default=None, max_length=32)
+
+    @field_validator("currency")
+    @classmethod
+    def _currency_must_be_iso_4217(cls, value: str | None) -> str | None:
+        # F-17: a real ISO 4217 code, not just three letters.
+        return None if value is None else normalize_currency(value)
 
 
 class UpdateOrganizationRequest(BaseModel):
@@ -37,7 +45,7 @@ class UpdateOrganizationRequest(BaseModel):
     logo: str | None = Field(default=None, max_length=2048)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     timezone: str | None = Field(default=None, max_length=64)
     date_format: str | None = Field(default=None, max_length=32)

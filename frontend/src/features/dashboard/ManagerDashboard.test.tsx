@@ -68,6 +68,7 @@ describe("ManagerDashboard", () => {
       open_requests: 3,
       monthly_invoiced: "0",
       monthly_collected: "0",
+      money_by_currency: [{ currency: "USD", invoiced: "0", collected: "0" }],
     });
     vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([
       { department_id: "d1", department_name: "Support", active_tasks: 4, completed_tasks: 2, overdue_tasks: 0, request_volume: 3 },

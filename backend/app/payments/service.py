@@ -36,7 +36,7 @@ from sqlalchemy.exc import IntegrityError
 from app.activity.service import log_activity
 from app.errors import APIError
 from app.extensions import db
-from app.invoices.service import get_invoice_or_404
+from app.invoices.service import _today_in_timezone, get_invoice_or_404
 from app.models import Invoice, InvoiceStatus, MembershipRole, Payment
 from app.notifications.service import create_notifications_for_roles
 
@@ -151,6 +151,19 @@ def record_payment(
             notes=notes,
         )
         return existing, False
+
+    # F-11 (decision D4): money dated in the future hasn't been
+    # collected, so it can't be recorded as a payment yet. "Today" is the
+    # organization's own calendar date. Checked after the replay above,
+    # so retrying an already-recorded payment still returns it.
+    organization_today = _today_in_timezone(invoice.organization.timezone)
+    if payment_date > organization_today:
+        raise APIError(
+            "Validation failed",
+            status_code=422,
+            code="VALIDATION_ERROR",
+            details={"payment_date": f"must not be after today ({organization_today.isoformat()})"},
+        )
 
     # Re-fetch with a row lock before the check-then-act balance
     # validation below. Without this, two concurrent requests against

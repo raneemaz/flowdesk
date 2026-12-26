@@ -3,8 +3,18 @@ import { useQuery } from "@tanstack/react-query";
 import { getFinancialAnalytics } from "@/api/analytics";
 import { RevenueByDayChart } from "@/features/analytics/charts";
 import { Loading, QueryError, Section, StatCard } from "@/features/analytics/widgets";
+import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
+import { formatMoney } from "@/lib/money";
+import type { CurrencyTotals } from "@/types/invoice";
 
 const CURRENT_MONTH = { period: "current_month" } as const;
+
+const FINANCE_ITEMS = [
+  { label: "Invoiced", value: (row: CurrencyTotals) => row.total_invoiced },
+  { label: "Collected", value: (row: CurrencyTotals) => row.total_collected },
+  { label: "Outstanding", value: (row: CurrencyTotals) => row.outstanding_balance },
+  { label: "Monthly collections", value: (row: CurrencyTotals) => row.monthly_revenue_collected },
+];
 
 // Spec Section 12.3's Accountant dashboard: "invoices, outstanding
 // balances, payments, monthly collections" - every one of these is a
@@ -24,12 +34,12 @@ export function AccountantDashboard({ organizationId }: { organizationId: string
         {financeQuery.isPending && <Loading />}
         {financeQuery.isError && <QueryError error={financeQuery.error} />}
         {financeQuery.data && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatCard label="Invoiced" value={financeQuery.data.total_invoiced} />
-            <StatCard label="Collected" value={financeQuery.data.total_collected} />
-            <StatCard label="Outstanding" value={financeQuery.data.outstanding_balance} />
-            <StatCard label="Monthly collections" value={financeQuery.data.monthly_revenue_collected} />
-          </div>
+          <PerCurrencyStats
+            rows={financeQuery.data.currency_totals}
+            items={FINANCE_ITEMS}
+            gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-4"
+            renderStat={(label, value, key) => <StatCard key={key} label={label} value={value} />}
+          />
         )}
       </Section>
 
@@ -46,7 +56,7 @@ export function AccountantDashboard({ organizationId }: { organizationId: string
             {financeQuery.data.recent_payments.map((payment) => (
               <li key={payment.id} className="flex items-center justify-between rounded-md border border-border bg-card p-3 text-sm">
                 <span>{payment.payment_date}</span>
-                <span className="font-medium">{payment.amount}</span>
+                <span className="font-medium">{formatMoney(payment.amount, payment.currency)}</span>
               </li>
             ))}
           </ul>

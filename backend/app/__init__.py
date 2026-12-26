@@ -1,7 +1,7 @@
 """Flask application factory."""
 import os
 
-from flask import Flask, request
+from flask import Flask, Request, request
 
 from app.activity.routes import activity_bp
 from app.auth.guards import clear_revoked_session
@@ -22,7 +22,8 @@ from app.health.routes import health_bp
 from app.invitations.routes import invitations_bp
 from app.invoices.routes import invoices_bp
 from app.notifications.routes import notifications_bp
-from app.organizations.routes import organizations_bp
+from app.organizations.logo import max_logo_bytes
+from app.organizations.routes import MULTIPART_OVERHEAD_BYTES, organizations_bp
 from app.payments.routes import payments_bp
 from app.proxy import TrustedProxyMiddleware, validate_proxy_settings
 from app.tasks.routes import tasks_bp
@@ -33,12 +34,24 @@ from app.tasks.routes import tasks_bp
 from app import models  # noqa: F401
 
 
+class FlowDeskRequest(Request):
+    """F-13: MAX_CONTENT_LENGTH (1 MB) applies to every route except the
+    logo upload, whose own, larger limit is checked in its view."""
+
+    @property
+    def max_content_length(self) -> int | None:  # type: ignore[override]
+        if self.endpoint == "organizations.post_organization_logo":
+            return max_logo_bytes() + MULTIPART_OVERHEAD_BYTES
+        return super().max_content_length
+
+
 def create_app(config_name=None):
     config_name = config_name or os.environ.get("FLASK_ENV", "development")
     if config_name not in CONFIG_BY_NAME:
         raise ValueError(f"Unknown FLASK_ENV '{config_name}'. Expected one of: {', '.join(CONFIG_BY_NAME)}")
 
     app = Flask(__name__)
+    app.request_class = FlowDeskRequest
     app.config.from_object(CONFIG_BY_NAME[config_name]())
     app.config["ENV_NAME"] = config_name
 

@@ -18,6 +18,7 @@ import { formatMoney, sumMoney } from "@/features/invoices/calculations";
 import { STATUS_LABELS } from "@/features/invoices/constants";
 import { canCancelInvoice, canEditInvoice, canIssueInvoice, canManageInvoices, canRecordPayment } from "@/features/invoices/permissions";
 import { createPaymentSchema, type CreatePaymentFormValues } from "@/features/invoices/schemas";
+import { todayInTimezone } from "@/lib/dates";
 
 function newIdempotencyKey(): string {
   return crypto.randomUUID();
@@ -126,6 +127,12 @@ export function InvoiceDetailPage() {
       setIdempotencyKey(newIdempotencyKey());
       await invalidateInvoice();
     } catch (submitError) {
+      // F-11: a refused date is shown next to the date field, not as a
+      // bare "Validation failed".
+      if (submitError instanceof ApiError && submitError.details.payment_date) {
+        paymentForm.setError("payment_date", { message: "The payment date can't be after today." });
+        return;
+      }
       setPaymentError(submitError instanceof ApiError ? submitError.message : "Could not record the payment.");
     }
   };
@@ -220,9 +227,9 @@ export function InvoiceDetailPage() {
                     <tr key={item.id} className="border-b border-border/50">
                       <td className="py-1">{item.description}</td>
                       <td className="py-1 text-right">{item.quantity}</td>
-                      <td className="py-1 text-right">{item.unit_price}</td>
+                      <td className="py-1 text-right">{formatMoney(item.unit_price, invoice.currency)}</td>
                       <td className="py-1 text-right">{item.tax_rate ? `${item.tax_rate}%` : "—"}</td>
-                      <td className="py-1 text-right">{item.line_total}</td>
+                      <td className="py-1 text-right">{formatMoney(item.line_total, invoice.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -230,10 +237,10 @@ export function InvoiceDetailPage() {
             </div>
           )}
           <div className="ml-auto flex w-64 flex-col gap-1 text-sm">
-            <TotalRow label="Subtotal" value={`${invoice.currency} ${invoice.subtotal}`} />
-            <TotalRow label="Tax" value={`${invoice.currency} ${invoice.tax_total}`} />
-            <TotalRow label="Discount" value={`-${invoice.currency} ${invoice.discount_total}`} />
-            <TotalRow label="Total" value={`${invoice.currency} ${invoice.total}`} emphasize />
+            <TotalRow label="Subtotal" value={formatMoney(invoice.subtotal, invoice.currency)} />
+            <TotalRow label="Tax" value={formatMoney(invoice.tax_total, invoice.currency)} />
+            <TotalRow label="Discount" value={`-${formatMoney(invoice.discount_total, invoice.currency)}`} />
+            <TotalRow label="Total" value={formatMoney(invoice.total, invoice.currency)} emphasize />
           </div>
         </div>
 
@@ -253,7 +260,7 @@ export function InvoiceDetailPage() {
                     {payment.reference ? ` · ${payment.reference}` : ""}
                   </span>
                   <span className="font-medium">
-                    {invoice.currency} {payment.amount}
+                    {formatMoney(payment.amount, invoice.currency)}
                   </span>
                 </li>
               ))}
@@ -277,7 +284,13 @@ export function InvoiceDetailPage() {
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="payment-date">Date</Label>
-                  <Input id="payment-date" type="date" {...paymentForm.register("payment_date")} />
+                  <Input
+                    id="payment-date"
+                    type="date"
+                    // F-11: no future dates, by the organization's own calendar.
+                    max={activeMembership ? todayInTimezone(activeMembership.organization.timezone) : undefined}
+                    {...paymentForm.register("payment_date")}
+                  />
                   {paymentForm.formState.errors.payment_date && (
                     <p className="text-sm text-destructive">{paymentForm.formState.errors.payment_date.message}</p>
                   )}

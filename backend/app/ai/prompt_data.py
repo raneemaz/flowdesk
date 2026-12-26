@@ -111,6 +111,19 @@ def revenue_series_for_prompt(rows: list[dict], period_start, period_end) -> dic
     }
 
 
+def revenue_series_by_currency(rows: list[dict], period_start, period_end) -> dict[str, dict[str, Any]]:
+    """F-01: `revenue_series_for_prompt` per currency. `rows` carry a
+    `"currency"` key; amounts in different currencies are never put in
+    the same bucket."""
+    by_currency: dict[str, list[dict]] = {}
+    for row in rows:
+        by_currency.setdefault(row.get("currency") or "UNKNOWN", []).append(row)
+    return {
+        currency: revenue_series_for_prompt(currency_rows, period_start, period_end)
+        for currency, currency_rows in sorted(by_currency.items())
+    }
+
+
 def _pseudonymize_employees(rows: list[dict], labels: dict[str, str]) -> tuple[list[dict], dict | None]:
     kept, omitted = cap_rows_by_activity(rows, MAX_EMPLOYEE_ROWS, _EMPLOYEE_COUNT_FIELDS)
     result = []
@@ -151,11 +164,15 @@ def _finance_for_prompt(finance: dict) -> dict:
     prompt = {key: value for key, value in finance.items() if key not in ("recent_payments", "revenue_by_day")}
     if isinstance(finance.get("recent_payments"), list):
         prompt["recent_payments"] = [
-            {"payment_date": payment.get("payment_date"), "amount": payment.get("amount")}
+            {
+                "payment_date": payment.get("payment_date"),
+                "amount": payment.get("amount"),
+                "currency": payment.get("currency"),
+            }
             for payment in finance["recent_payments"][:MAX_RECENT_PAYMENTS]
         ]
     if isinstance(finance.get("revenue_by_day"), list) and finance.get("period_start") and finance.get("period_end"):
-        prompt["revenue_over_time"] = revenue_series_for_prompt(
+        prompt["revenue_over_time_by_currency"] = revenue_series_by_currency(
             finance["revenue_by_day"], finance["period_start"], finance["period_end"]
         )
     return prompt

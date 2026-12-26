@@ -424,3 +424,56 @@ def test_create_sets_created_by_to_the_caller_regardless_of_body(client, app):
             db.session.query(Membership).filter_by(user_id=user.id, organization_id=invoice.organization_id).one()
         )
         assert str(invoice.created_by) == str(creator_membership.id)
+
+
+# --- F-17: date order and ISO 4217 currency ---
+
+
+def test_create_rejects_a_due_date_before_the_issue_date(client, app):
+    csrf_token = _register_and_login(client, "f17a@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(
+        client, csrf_token, org["id"], customer_id=customer_id, issue_date="2026-03-10", due_date="2026-03-09"
+    )
+
+    assert response.status_code == 422
+    assert "due_date" in response.get_json()["error"]["details"]
+    with app.app_context():
+        assert db.session.query(Invoice).count() == 0
+
+
+def test_create_accepts_a_due_date_equal_to_the_issue_date(client, app):
+    csrf_token = _register_and_login(client, "f17b@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(
+        client, csrf_token, org["id"], customer_id=customer_id, issue_date="2026-03-10", due_date="2026-03-10"
+    )
+
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize("currency", ["ABC", "US1", "XXX"])
+def test_create_rejects_a_currency_that_is_not_an_iso_code(client, app, currency):
+    csrf_token = _register_and_login(client, "f17c@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(client, csrf_token, org["id"], customer_id=customer_id, currency=currency)
+
+    assert response.status_code == 422
+    assert "currency" in response.get_json()["error"]["details"]
+
+
+def test_create_accepts_a_lowercase_iso_code_and_stores_it_upper_case(client, app):
+    csrf_token = _register_and_login(client, "f17d@example.com")
+    org = _create_org(client, csrf_token)
+    customer_id = _make_customer(app, org["id"])
+
+    response = _create_invoice(client, csrf_token, org["id"], customer_id=customer_id, currency="jpy")
+
+    assert response.status_code == 201
+    assert response.get_json()["data"]["currency"] == "JPY"

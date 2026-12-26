@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
 import * as authApi from "@/api/auth";
+import { ApiError } from "@/api/client";
 import * as customersApi from "@/api/customers";
 import * as invoicesApi from "@/api/invoices";
 import * as organizationsApi from "@/api/organizations";
@@ -147,6 +148,48 @@ describe("InvoiceFormPage - create", () => {
         "csrf-abc",
       ),
     );
+  });
+
+  it("starts a new invoice in the organization's own currency (F-01)", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([
+      { organization: { ...ORG, currency: "EUR" }, role: "owner", status: "active", joined_at: "now" },
+    ]);
+    sessionStorage.setItem("flowdesk:csrf_token", "csrf-abc");
+    vi.spyOn(customersApi, "listCustomers").mockResolvedValue({
+      customers: [SAMPLE_CUSTOMER],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+
+    renderPage("/invoices/new");
+
+    await waitFor(() => expect(screen.getByLabelText("Currency")).toHaveValue("EUR"));
+  });
+
+  it("shows a refused currency and due date next to their fields (F-17)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customersApi, "listCustomers").mockResolvedValue({
+      customers: [SAMPLE_CUSTOMER],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(invoicesApi, "createInvoice").mockRejectedValue(
+      new ApiError(422, "VALIDATION_ERROR", "Validation failed", {
+        currency: "currency must be an ISO 4217 currency code",
+        due_date: "must be on or after the issue date",
+      }),
+    );
+    const user = userEvent.setup();
+
+    renderPage("/invoices/new");
+    await screen.findByRole("option", { name: "Jane Customer" });
+    await user.selectOptions(screen.getByLabelText("Customer"), "c1");
+    await user.type(screen.getByLabelText("Issue date (optional)"), "2026-03-10");
+    expect(screen.getByLabelText("Due date (optional)")).toHaveAttribute("min", "2026-03-10");
+    await user.click(screen.getByRole("button", { name: "Create invoice" }));
+
+    expect(await screen.findByText("Use an ISO currency code, such as USD or EUR.")).toBeInTheDocument();
+    expect(screen.getByText("The due date can't be before the issue date.")).toBeInTheDocument();
+    expect(screen.queryByText("Validation failed")).not.toBeInTheDocument();
   });
 
   it("requires a customer", async () => {

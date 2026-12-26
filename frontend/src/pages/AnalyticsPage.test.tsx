@@ -60,6 +60,7 @@ const OVERVIEW = {
   open_requests: 0,
   monthly_invoiced: "0",
   monthly_collected: "0",
+  money_by_currency: [{ currency: "USD", invoiced: "0", collected: "0" }],
 };
 
 describe("AnalyticsPage", () => {
@@ -77,6 +78,10 @@ describe("AnalyticsPage", () => {
       period_start: "2026-01-01",
       period_end: "2026-01-31",
       monthly_revenue_collected: "0",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "0", total_collected: "0", outstanding_balance: "0", monthly_revenue_collected: "0" },
+      ],
       recent_payments: [],
       revenue_by_day: [],
       invoice_distribution: {},
@@ -99,6 +104,7 @@ describe("AnalyticsPage", () => {
       ...OVERVIEW,
       monthly_invoiced: null,
       monthly_collected: null,
+      money_by_currency: null,
     });
     vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
     vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
@@ -139,6 +145,10 @@ describe("AnalyticsPage", () => {
       period_start: "2026-01-01",
       period_end: "2026-01-31",
       monthly_revenue_collected: "0",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "0", total_collected: "0", outstanding_balance: "0", monthly_revenue_collected: "0" },
+      ],
       recent_payments: [],
       revenue_by_day: [],
       invoice_distribution: {},

@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.limits import FREE_TEXT_MAX_LENGTH
 from app.models import DiscountType, InvoiceStatus
 
 
@@ -43,7 +44,7 @@ class CreateInvoiceRequest(BaseModel):
     currency: str = Field(min_length=3, max_length=3)
     issue_date: date | None = None
     due_date: date | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     payment_terms: str | None = Field(default=None, max_length=255)
     discount_type: DiscountType = DiscountType.FLAT
     discount_value: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
@@ -91,7 +92,7 @@ class UpdateInvoiceRequest(BaseModel):
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     issue_date: date | None = None
     due_date: date | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
     payment_terms: str | None = Field(default=None, max_length=255)
     discount_type: DiscountType | None = None
     discount_value: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)

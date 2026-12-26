@@ -10,6 +10,238 @@ One entry per finding as it's worked on. Each entry gives the reproduction, root
 - **Frontend:** `npx vitest run`: **56 files, 280 tests passed**. `npx tsc -b --noEmit`: clean.
 - **Findings re-checked against the code:** F-01..F-25 all still present (details in REMEDIATION-PLAN.md section 1).
 
+## Decisions (product owner, 2026-12-26)
+
+- **D1:** new invoices default to the organization currency; other currencies are allowed; totals are grouped and labelled by currency.
+- **D2:** void a payment with a required reason, Owner and Accountant only; credit notes later.
+- **D3:** add the four request transitions as proposed.
+- **D4:** refuse payment dates after today in the organization's timezone.
+- **D5:** deferred.
+
+## Stage 0: baseline commit
+
+- `50c3bcc` on `security/apply-patches` ("Apply security patches, invitation acceptance and audit docs"). `main` is untouched.
+
 ## Entries
 
-_None yet. Remediation has not started; waiting for approval and decisions D1–D4._
+### F-01: totals mixed currencies; form ignored the organization currency (Stage 1)
+
+**Reproduction.**
+- New backend tests issued 383.50 EUR and 1,000.00 USD in one organization. All 5 failed before the fix: no per-currency data, and the summary carried one combined total.
+- On the preview data (Northwind Bakery), the old summary showed 15,431,446.50, which is 15,431,063.00 USD plus 383.50 EUR added together (audit screenshot `chromium-mobile_invoices.png`).
+
+**Root cause.**
+- `func.sum(Invoice.total)` and `func.sum(Payment.amount)` had no currency grouping, in `invoices/service.py` `get_financial_summary`, in analytics `get_overview_metrics` and `revenue_by_day`, and in everything built on them (exports, AI snapshot, assistant tools).
+- `InvoiceFormPage` hard-coded `currency: "USD"`.
+
+**Fix.**
+- **Backend:**
+  - Every money aggregate is grouped by `Invoice.currency`; payments are joined to their invoice for its currency.
+  - New response fields:
+    - `currency_totals` (summary and finance analytics), with the organization currency first.
+    - `currency`.
+    - `money_by_currency` (overview).
+    - `currency` on each `revenue_by_day` entry and each `recent_payments` entry.
+  - The existing scalar fields are kept, but are `null` when more than one currency is involved, so no client can show a mixed sum.
+  - CSV/PDF exports: one summary row per currency; Currency columns on revenue and payments.
+  - AI: the snapshot, the assistant tools and the weekly-report prompt get per-currency figures (`revenue_over_time_by_currency`). Both system prompts now say never to add or compare amounts in different currencies.
+  - Finance redaction: `money_by_currency` was added to the money fields withheld from Managers (`_OVERVIEW_MONEY_FIELDS`, in both places).
+- **Frontend:**
+  - New `lib/money.ts` `formatMoney` (Intl currency format) and a `PerCurrencyStats` component.
+  - The invoice list summary, home finance widget, Accountant dashboard, Owner dashboard, Analytics overview and Analytics finance all show one labelled group per currency.
+  - The revenue chart draws one chart per currency.
+  - Recent payments show their currency.
+  - The invoice form defaults to the organization currency, including when the organization loads after the form mounts.
+- **Docs:** `openapi.yaml` (`CurrencyTotals`, `PaymentWithCurrency`, nullable scalars, `money_by_currency`; validated) and `docs/API.md`.
+
+**Files.**
+- Backend: `app/invoices/service.py`, `app/invoices/routes.py`, `app/analytics/service.py`, `app/analytics/routes.py`, `app/analytics/export.py`, `app/ai/snapshot.py`, `app/ai/prompt_data.py`, `app/ai/service.py`, `app/ai_assistant/tools.py`, `app/ai_assistant/service.py`, `app/ai_reports/service.py`, `openapi.yaml`.
+- Frontend: `lib/money.ts`, `features/money/PerCurrencyStats.tsx`, `features/analytics/charts.tsx`, `features/dashboard/{AccountantDashboard,OwnerDashboard,SummaryWidgets}.tsx`, `pages/{AnalyticsPage,InvoiceListPage,InvoiceFormPage}.tsx`, `types/{analytics,invoice,payment}.ts`.
+- Docs: `docs/API.md`.
+- No migration.
+
+**Tests.**
+- Backend: new tests:
+  - `test_invoices_financial_summary.py`: 5 tests (mixed currencies give null scalars; per-currency rows with the organization currency first; single currency keeps its scalars; empty organization gives zeros in its own currency; recent payments carry their currency).
+  - `test_analytics_routes.py`: 3 tests (overview per currency; a Manager gets no per-currency money; finance revenue and totals labelled).
+  - `test_ai_snapshot.py`: 1 test (`money_by_currency` withheld from the operational half).
+- Backend: 10 existing tests updated for the new shape.
+- Backend run of the money, analytics, AI and OpenAPI files: **257 passed**, then **21 passed** (OpenAPI).
+- Frontend: new tests: `lib/money.test.ts` (4), `features/analytics/charts.test.tsx` (2), InvoiceListPage per-currency test (1), InvoiceFormPage organization-currency default test (1). Existing dashboard, analytics and invoice fixtures were updated. Affected files: **all passed**; `tsc -b` clean.
+
+**Workflow check (preview, Owner, Northwind Bakery).**
+- API: `financial-summary` returns `currency: null` and two rows: USD 15,431,063.00 invoiced, 10,313,225.00 collected; EUR 383.50 invoiced, 190.00 collected.
+- Browser `/invoices` and `/analytics`: separate "USD" and "EUR" groups, formatted as `$15,431,063.00` and `€383.50`. No combined figure anywhere.
+
+**Regression notes.**
+- The API shape change is additive. Old scalar fields are kept, except that they are now `null` when mixed. The frontend was updated in the same change.
+- Seen during the check, not part of this change: a 403 on a font file in the preview only, because the worktree's `node_modules` points at the main checkout, which is outside Vite's allowed folders.
+
+**Status: FIXED AND VERIFIED** (locally: tests plus the preview browser check).
+
+### F-21: money shown without separators or currency symbol (Stage 1)
+
+**Reproduction.**
+- The audit's mobile screenshot showed "15431446.50" in the summary.
+- In code: `features/invoices/calculations.ts` `formatMoney` returned `` `${currency} ${value.toFixed(2)}` ``.
+- `InvoiceListPage` rows, `InvoiceDetailPage` line items, totals and payments printed `{invoice.currency} {amount}` raw.
+
+**Root cause.** There was no shared formatter, and each screen built its own string.
+
+**Fix.**
+- `lib/money.ts` `formatMoney` (added under F-01) is now the only formatter. `calculations.ts` re-exports it.
+- It always shows 2 decimals, so a currency Intl normally shows without decimals, such as JPY, doesn't round away stored cents. An unknown code falls back to "CODE 1,234.50".
+- Applied to: invoice list rows; invoice detail unit price, line total, subtotal, tax, discount, total and payment rows; plus every F-01 summary.
+
+**Files.**
+- `frontend/src/lib/money.ts`
+- `frontend/src/features/invoices/calculations.ts`
+- `frontend/src/pages/InvoiceDetailPage.tsx`
+- `frontend/src/pages/InvoiceListPage.tsx`
+- Tests: `lib/money.test.ts` (+1 JPY case), `InvoiceListPage.test.tsx` (+1: EUR row shows "€12,345.60"), `InvoiceDetailPage.test.tsx` (expectations now "$40.00" and "$60.00").
+
+**Tests.** Invoice, money and customer test files: **36 passed, then 21 passed** after the new cases; `tsc -b` clean.
+
+**Workflow check.**
+- Preview, Owner, phone size (375 px): the summary shows "$15,431,063.00", "€383.50" and so on.
+- List rows read, for example, "INV-05007 … $1,373.00". No horizontal overflow.
+- The PDF uses the backend's own formatting and isn't changed here.
+
+**Status: FIXED AND VERIFIED.**
+
+### F-11: future-dated payments were accepted and counted as collected (Stage 1, decision D4)
+
+**Reproduction.**
+- The audit probe FN-6 recorded a payment dated 2030-01-01 and got 201.
+- New tests: "tomorrow in UTC" and "tomorrow in Pacific/Pago_Pago (UTC-11)" both returned 201 before the fix. **2 failed**, as expected.
+
+**Root cause.** `payments/schemas.py` had no upper bound on `payment_date`, and `record_payment` didn't check it either.
+
+**Fix.**
+- **Backend:** `record_payment` refuses a `payment_date` after today in the organization's timezone, using the same `_today_in_timezone` the overdue logic uses. It returns 422 `VALIDATION_ERROR` with `details.payment_date`.
+- The check runs after the idempotent-replay check, so retrying an already-recorded payment still returns it. It runs before the row lock, so nothing is held when it's refused.
+- **Frontend:** the payment date input gets `max` set to the organization's today (new `lib/dates.ts` `todayInTimezone`). A refused date is shown under the field ("The payment date can't be after today.") instead of a bare "Validation failed".
+- **Docs:** `docs/API.md`, `openapi.yaml`.
+
+**Files.**
+- `backend/app/payments/service.py`
+- `backend/tests/test_payments_create.py` (+4)
+- `frontend/src/lib/dates.ts` (+ `dates.test.ts`, 2)
+- `frontend/src/pages/InvoiceDetailPage.tsx` (+1 test)
+- `docs/API.md`, `backend/openapi.yaml`
+
+**Tests.**
+- Backend: tomorrow (UTC) refused and nothing stored; today in UTC+14 accepted; tomorrow in UTC-11 refused; past date accepted. Payments, summary, analytics and integration files: **98 passed**.
+- Frontend: InvoiceDetailPage and lib: **17 passed**; `tsc` clean.
+
+**Workflow check.** The API path is covered end to end by the route tests above. In the browser, the date picker's `max` is set; this is checked by the vitest DOM assertion, not by eye.
+
+**Status: FIXED AND VERIFIED** (locally).
+
+### F-17: due date before issue date, and made-up currency codes, were accepted (Stage 1)
+
+**Reproduction.**
+- New tests, all failing before the fix (**9 failed**):
+  - An invoice with due 2026-03-09 and issue 2026-03-10 was created.
+  - A PATCH moving either date past the other was accepted.
+  - Currency "ABC", "US1" or "XXX" was accepted on invoice create and update.
+  - Organization create and settings accepted "ABC".
+- Preview data (read-only check) shows the same gaps already in stored rows: 1 invoice in "XYZ" (left by the audit probe) and 950 bulk-seeded invoices with due before issue.
+
+**Root cause.**
+- The currency validators (`Invoice` and `Organization` models, organization settings) checked only "3 characters" or "letters".
+- The invoice service never compared the two dates.
+
+**Fix.**
+- New `app/currencies.py`: a static ISO 4217 set of billable currencies plus `normalize_currency`. It leaves out metals, bond units, SDR, fund and test codes, and keeps four recently withdrawn codes so existing records can still be edited.
+- Used by both model `@validates` hooks (every write path), `CreateOrganizationRequest` and the settings check.
+- `invoices/service.py`: `_ensure_due_date_not_before_issue_date` runs on create and on PATCH against the dates after the change. It returns 422 `VALIDATION_ERROR` with `details.due_date`.
+- Equal dates are allowed.
+- Only writes are checked; stored rows aren't touched (no migration).
+- Frontend: the invoice form shows a refused currency or due date under its field, and the due-date picker gets `min` set to the issue date. The ISO list isn't duplicated in the frontend; the backend stays the source of truth.
+
+**Files.**
+- `backend/app/currencies.py` (new)
+- `backend/app/models/invoice.py`, `backend/app/models/organization.py`
+- `backend/app/organizations/schemas.py`, `backend/app/organizations/settings.py`
+- `backend/app/invoices/service.py`
+- Tests: `test_invoices_create.py` (+6), `test_invoices_update.py` (+3), `test_organizations_create.py` (+2), `test_settings.py` (+1 case)
+- `frontend/src/pages/InvoiceFormPage.tsx` (+1 test)
+- `docs/API.md`
+
+**Tests.**
+- Backend: invoice create/update, organization create, settings and model files: **133 passed**.
+- Frontend: `InvoiceFormPage`: **8 passed**; `tsc` clean.
+
+**Known effect on existing data.** Editing one of the 950 preview drafts with reversed dates, or the "XYZ" invoice, now asks the user to correct it first. Issued invoices are locked anyway, so only drafts are affected. Cleaning up stored rows would be a data change that needs approval, so it isn't done here.
+
+**Status: FIXED AND VERIFIED** (locally; new writes only, as planned).
+
+### F-13: no request body or free-text size limit (Stage 1)
+
+**Reproduction.**
+- The audit probe stored a 2,000,000-character task description; it's still in the preview data (the only over-limit row; read-only check).
+- New tests failed before the fix (**19 failed**):
+  - 17 free-text fields accepted 10,001 characters.
+  - A 2 MB JSON body wasn't refused with 413.
+  - A 10,001-character organization address wasn't refused.
+
+**Root cause.**
+- No `MAX_CONTENT_LENGTH`.
+- Free-text schema fields had no `max_length`; the comment schemas said so on purpose ("No max_length cap").
+
+**Fix.**
+- New `app/limits.py`: `FREE_TEXT_MAX_LENGTH = 10_000` and `MAX_REQUEST_BYTES = 1 MiB`.
+- `MAX_CONTENT_LENGTH` is set in `Config`.
+- `FlowDeskRequest` raises the cap for the logo upload route only, to its own limit (logo bytes + multipart overhead), which the view already enforces with its own message.
+- The 413 handler returns `PAYLOAD_TOO_LARGE` in the JSON envelope with "The request is too large. The limit is 1024 KB."
+- `max_length` is applied to these 17 fields: task description (create and update), task comment body, request description, resolution notes, request comment body, customer address and notes (create and update), department description (create and update), invoice notes (create and update), payment notes, organization address (create and update).
+- Columns stay `Text` (no migration).
+- Frontend: the shared `Textarea` defaults to `maxLength={10000}`, which covers all 17 text boxes; a caller can override it.
+- Docs: `docs/API.md` "Size limits".
+
+**Files.**
+- `backend/app/limits.py` (new), `backend/app/config.py`, `backend/app/__init__.py`, `backend/app/errors.py`
+- `backend/app/organizations/routes.py` (constant made public)
+- Schemas in `tasks`, `customer_requests`, `customers`, `departments`, `invoices`, `payments`, `organizations`
+- `backend/tests/test_request_limits.py` (new, 36 tests)
+- `frontend/src/components/ui/textarea.tsx` (+ `textarea.test.tsx`, 2)
+
+**Tests.**
+- Backend: `test_request_limits` (36), plus organization logo, errors, task and request comments, auth login and financial integration: **162 passed** on an isolated rerun.
+- Frontend: `components/ui`: **8 passed**; `tsc` clean.
+
+**Workflow check (preview backend restarted with the change).**
+- 2 MB JSON to create a task: **413 `PAYLOAD_TOO_LARGE`**, "The request is too large. The limit is 1024 KB."
+- 10,001-character task description: **422**, `details.description`.
+- Logo upload with a 1,048,476-byte PNG (request body 1,048,592 bytes, over the 1 MiB general cap): **200 "Logo updated"**, so the logo route keeps its own limit.
+
+**Known effect on existing data.** The preview task with the 2,000,000-character description can't be saved again until it's shortened. No other preview row is over the limit.
+
+**Status: FIXED AND VERIFIED** (locally).
+
+### Cross-finding regression found during the Stage 1 full run
+
+- **Cause:** `tests/integration/test_financial_transactions.py` built its "already overdue" invoice as issued today and due yesterday. F-17 now refuses that, correctly.
+- **Change:** the invoice is now issued and due yesterday, and the overview reconciliation window starts yesterday, so the same invoices are compared and the expected figures (950.00 invoiced, 620.00 collected) are unchanged. Integration tests: **4 passed**.
+- **Collisions:** four other failures in that run (`test_auth_login`) came from running the limits tests against the same test database at the same time. They passed on the isolated rerun. Lesson: never run two pytest processes against the `patchtest` schema at once.
+- **Flaky test:** `src/integration/ownerTasksJourney.test.tsx` failed once in a full frontend run while the backend suite was loading the machine. It passed 3 of 3 in isolation, both with and without the F-13 `Textarea` change: it waits 1 s for a lazily loaded route. This flakiness predates Stage 1 and is noted for Stage 5 (frontend resilience).
+
+## Stage 1 result (2026-12-27)
+
+| Check | Baseline | After Stage 1 |
+| --- | --- | --- |
+| Backend, full suite (`patchtest` schema, run alone) | 1674 passed, 1 skipped | **1735 passed, 1 skipped, 0 failed** (21 min 44 s) |
+| Frontend, `vitest run` | 56 files, 280 tests | **60 files, 296 tests, 0 failed** |
+| Frontend, `tsc -b --noEmit` | clean | **clean** |
+| OpenAPI spec validation | valid | **valid** |
+
+| Finding | Status |
+| --- | --- |
+| F-01 mixed-currency totals | FIXED AND VERIFIED |
+| F-21 money formatting | FIXED AND VERIFIED |
+| F-11 future payment dates | FIXED AND VERIFIED |
+| F-17 date order and ISO currency | FIXED AND VERIFIED |
+| F-13 request and text size limits | FIXED AND VERIFIED |
+
+All verification is local (the test schema and the preview servers on :5001 and :5174). None of it is production verification. Nothing is committed yet.

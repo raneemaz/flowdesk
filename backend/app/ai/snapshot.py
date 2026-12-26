@@ -74,8 +74,21 @@ from app.analytics.service import (
 from app.authz.permissions import MembershipRole, PermissionScope
 
 
-def _money(value: Decimal) -> str:
-    return str(value)
+def _money(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _money_by_currency(entries: list[dict] | None) -> list[dict[str, Any]] | None:
+    if entries is None:
+        return None
+    return [
+        {"currency": e["currency"], "invoiced": _money(e["invoiced"]), "collected": _money(e["collected"])}
+        for e in entries
+    ]
+
+
+def _currency_totals(rows: list[dict]) -> list[dict[str, Any]]:
+    return [{key: (value if key == "currency" else _money(value)) for key, value in row.items()} for row in rows]
 
 
 def _serialize_overview(metrics: dict) -> dict[str, Any]:
@@ -89,6 +102,7 @@ def _serialize_overview(metrics: dict) -> dict[str, Any]:
         "open_requests": metrics["open_requests"],
         "monthly_invoiced": _money(metrics["monthly_invoiced"]),
         "monthly_collected": _money(metrics["monthly_collected"]),
+        "money_by_currency": _money_by_currency(metrics.get("money_by_currency")),
     }
 
 
@@ -123,6 +137,8 @@ def _serialize_departments(results: list[dict]) -> list[dict[str, Any]]:
 
 def _serialize_finance(analytics: dict) -> dict[str, Any]:
     return {
+        "currency": analytics["currency"],
+        "currency_totals": _currency_totals(analytics["currency_totals"]),
         "total_invoiced": _money(analytics["total_invoiced"]),
         "total_collected": _money(analytics["total_collected"]),
         "outstanding_balance": _money(analytics["outstanding_balance"]),
@@ -134,13 +150,15 @@ def _serialize_finance(analytics: dict) -> dict[str, Any]:
             {
                 "payment_date": payment.payment_date.isoformat(),
                 "amount": _money(payment.amount),
+                "currency": payment.invoice.currency,
                 "method": payment.method,
                 "reference": payment.reference,
             }
             for payment in analytics["recent_payments"]
         ],
         "revenue_by_day": [
-            {"date": row["date"].isoformat(), "amount": _money(row["amount"])} for row in analytics["revenue_by_day"]
+            {"date": row["date"].isoformat(), "currency": row["currency"], "amount": _money(row["amount"])}
+            for row in analytics["revenue_by_day"]
         ],
         # Already {status_value: count} with string keys and int values
         # (app.analytics.service.get_financial_analytics's own
@@ -149,7 +167,7 @@ def _serialize_finance(analytics: dict) -> dict[str, Any]:
     }
 
 
-_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected")
+_OVERVIEW_MONEY_FIELDS = ("monthly_invoiced", "monthly_collected", "money_by_currency")
 
 
 def split_finance_snapshot(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

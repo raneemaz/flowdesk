@@ -266,3 +266,28 @@ def test_the_cap_is_configurable(client, app):
 
     assert _create(client, csrf_token, "Only Org").status_code == 201
     assert _create(client, csrf_token, "Second Org").status_code == 403
+
+
+# --- F-17: the organization currency must be a real ISO 4217 code ---
+
+
+def test_create_organization_rejects_a_currency_that_is_not_an_iso_code(client):
+    csrf_token = _register_and_login(client, "iso1@example.com")
+
+    response = client.post(
+        "/api/v1/organizations", json={"name": "Acme Inc", "currency": "ABC"}, headers={"X-CSRF-Token": csrf_token}
+    )
+
+    assert response.status_code == 422
+    assert "currency" in response.get_json()["error"]["details"]
+
+
+def test_create_organization_accepts_a_lowercase_iso_code(client):
+    csrf_token = _register_and_login(client, "iso2@example.com")
+
+    response = client.post(
+        "/api/v1/organizations", json={"name": "Acme Inc", "currency": "eur"}, headers={"X-CSRF-Token": csrf_token}
+    )
+
+    assert response.status_code == 201
+    assert response.get_json()["data"]["currency"] == "EUR"

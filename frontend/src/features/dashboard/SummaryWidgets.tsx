@@ -5,11 +5,20 @@ import { getFinancialAnalytics } from "@/api/analytics";
 import { listNotifications } from "@/api/notifications";
 import { listTasks } from "@/api/tasks";
 import { Loading, QueryError } from "@/features/analytics/widgets";
+import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
 import { entityDetailPath } from "@/features/notifications/constants";
 import { STATUS_LABELS } from "@/features/tasks/constants";
+import { formatMoney } from "@/lib/money";
+import type { CurrencyTotals } from "@/types/invoice";
 import type { TaskPublic, TaskStatus } from "@/types/task";
 
 const CURRENT_MONTH = { period: "current_month" } as const;
+
+const FINANCE_ITEMS = [
+  { label: "Invoiced", value: (row: CurrencyTotals) => row.total_invoiced },
+  { label: "Collected", value: (row: CurrencyTotals) => row.total_collected },
+  { label: "Outstanding", value: (row: CurrencyTotals) => row.outstanding_balance },
+];
 
 // Dashboard-summary widgets (sketched with 21st.dev's Kanban/Activity
 // reference components as design inspiration, then adapted to this
@@ -102,12 +111,17 @@ export function InvoicesPaymentsSummary({ organizationId }: { organizationId: st
 
       {data && (
         <>
-          <div className="grid grid-cols-2 gap-2">
-            <SummaryStat label="Invoiced" value={data.total_invoiced} />
-            <SummaryStat label="Collected" value={data.total_collected} />
-            <SummaryStat label="Outstanding" value={data.outstanding_balance} />
-            <SummaryStat label="Overdue invoices" value={String(data.overdue_invoice_count)} />
-          </div>
+          <PerCurrencyStats
+            rows={data.currency_totals}
+            items={FINANCE_ITEMS}
+            gridClassName="grid grid-cols-2 gap-2"
+            renderStat={(label, value, key) => <SummaryStat key={key} label={label} value={value} />}
+            extra={
+              <div className="grid grid-cols-2 gap-2">
+                <SummaryStat label="Overdue invoices" value={String(data.overdue_invoice_count)} />
+              </div>
+            }
+          />
 
           <div className="flex flex-col gap-1">
             <p className="text-xs font-medium text-foreground/70">Recent payments</p>
@@ -116,7 +130,7 @@ export function InvoicesPaymentsSummary({ organizationId }: { organizationId: st
               {data.recent_payments.slice(0, 3).map((payment) => (
                 <li key={payment.id} className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate text-foreground/70">{payment.payment_date}</span>
-                  <span className="shrink-0 font-medium">{payment.amount}</span>
+                  <span className="shrink-0 font-medium">{formatMoney(payment.amount, payment.currency)}</span>
                 </li>
               ))}
             </ul>

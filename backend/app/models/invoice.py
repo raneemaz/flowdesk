@@ -7,6 +7,7 @@ from sqlalchemy import Date, Enum, ForeignKey, ForeignKeyConstraint, Numeric, St
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
+from app.currencies import normalize_currency
 from app.extensions import db
 from app.models.base import TimestampMixin, UUIDPrimaryKeyMixin
 
@@ -192,10 +193,8 @@ class Invoice(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
         # (create/update invoice) - mirrors Organization._normalize_currency
         # (FD-012) exactly, so the same ISO 4217 shape is enforced
         # wherever a currency code is stored.
-        normalized = (value or "").strip().upper()
-        if len(normalized) != 3:
-            raise ValueError("currency must be a 3-letter ISO 4217 code")
-        return normalized
+        # F-17: a real ISO 4217 code, checked on every write.
+        return normalize_currency(value)
 
     def to_public_dict(self) -> dict:
         return {

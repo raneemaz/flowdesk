@@ -98,7 +98,7 @@ def patch_organization(organization_id):
 
 # Multipart framing (boundaries, part headers, the filename) on top of the
 # file itself; anything beyond this is refused before the body is parsed.
-_MULTIPART_OVERHEAD_BYTES = 16 * 1024
+MULTIPART_OVERHEAD_BYTES = 16 * 1024
 
 
 @organizations_bp.route("/organizations/<uuid:organization_id>/logo", methods=["POST"])
@@ -116,7 +116,7 @@ def post_organization_logo(organization_id):
     content_length = request.content_length
     if content_length is None:
         raise APIError("Send the logo with a Content-Length header.", status_code=411, code="LENGTH_REQUIRED")
-    if content_length > max_bytes + _MULTIPART_OVERHEAD_BYTES:
+    if content_length > max_bytes + MULTIPART_OVERHEAD_BYTES:
         message = logo_too_large_message(max_bytes)
         raise APIError(message, status_code=413, code="LOGO_TOO_LARGE", details={"file": message})
     if not (request.mimetype or "").startswith("multipart/form-data"):

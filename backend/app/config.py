@@ -11,6 +11,8 @@ from datetime import timedelta
 import redis
 from dotenv import load_dotenv
 
+from app.limits import MAX_REQUEST_BYTES
+
 load_dotenv()
 
 API_PREFIX = "/api/v1"
@@ -32,6 +34,9 @@ class Config:
     def __init__(self):
         self.DEBUG = False
         self.TESTING = False
+        # F-13: largest request body (413 above it). The logo upload has
+        # its own limit; see app.FlowDeskRequest.
+        self.MAX_CONTENT_LENGTH = MAX_REQUEST_BYTES
         self.SECRET_KEY = os.environ.get("FLASK_SECRET_KEY")
         self.SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL")
         self.SQLALCHEMY_ENGINE_OPTIONS = _engine_options()

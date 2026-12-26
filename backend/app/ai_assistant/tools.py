@@ -38,7 +38,7 @@ from app.ai.prompt_data import (
     MAX_EMPLOYEE_ROWS,
     cap_rows_by_activity,
     clip_text,
-    revenue_series_for_prompt,
+    revenue_series_by_currency,
 )
 from app.ai.providers import AIToolDefinition
 from app.analytics.service import (
@@ -127,8 +127,8 @@ def _resolve_period(organization: Organization, tool_input: dict) -> tuple[date,
     )
 
 
-def _money(value) -> str:
-    return str(value)
+def _money(value) -> str | None:
+    return None if value is None else str(value)
 
 
 def _serialize_overview(metrics: dict) -> dict:
@@ -143,6 +143,16 @@ def _serialize_overview(metrics: dict) -> dict:
         # None (JSON null) for a caller without FINANCIAL_REPORTS_VIEW.
         "monthly_invoiced": _money(metrics["monthly_invoiced"]) if metrics["monthly_invoiced"] is not None else None,
         "monthly_collected": _money(metrics["monthly_collected"]) if metrics["monthly_collected"] is not None else None,
+        # F-01: per-currency figures; the two scalars are null when
+        # several currencies are involved.
+        "money_by_currency": (
+            None
+            if metrics.get("money_by_currency") is None
+            else [
+                {"currency": e["currency"], "invoiced": _money(e["invoiced"]), "collected": _money(e["collected"])}
+                for e in metrics["money_by_currency"]
+            ]
+        ),
     }
 
 
@@ -196,6 +206,11 @@ def _serialize_departments(results: list[dict]) -> dict:
 
 def _serialize_finance(analytics: dict) -> dict:
     return {
+        "currency": analytics["currency"],
+        "currency_totals": [
+            {key: (value if key == "currency" else _money(value)) for key, value in row.items()}
+            for row in analytics["currency_totals"]
+        ],
         "total_invoiced": _money(analytics["total_invoiced"]),
         "total_collected": _money(analytics["total_collected"]),
         "outstanding_balance": _money(analytics["outstanding_balance"]),
@@ -205,7 +220,7 @@ def _serialize_finance(analytics: dict) -> dict:
         "monthly_revenue_collected": _money(analytics["monthly_revenue_collected"]),
         # F19: bucketed and capped - a custom period of any length must
         # not turn into one row per payment day in the prompt.
-        "revenue_over_time": revenue_series_for_prompt(
+        "revenue_over_time_by_currency": revenue_series_by_currency(
             analytics["revenue_by_day"], analytics["period_start"], analytics["period_end"]
         ),
         # Already {status_value: count} with string keys and int values.

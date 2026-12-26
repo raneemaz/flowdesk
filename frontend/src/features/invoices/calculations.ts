@@ -46,9 +46,9 @@ export function previewInvoiceTotals(
   return { subtotal, taxTotal, discountTotal, total };
 }
 
-export function formatMoney(value: number, currency: string): string {
-  return `${currency} ${value.toFixed(2)}`;
-}
+// One formatter for the whole app (F-21); re-exported so existing
+// imports keep working.
+export { formatMoney } from "@/lib/money";
 
 // Display-only, same reasoning as previewInvoiceTotals above: summing
 // already-recorded (server-validated) payment amounts for the page to

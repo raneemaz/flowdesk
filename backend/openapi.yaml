@@ -6899,6 +6899,7 @@ components:
         payment_date:
           type: string
           format: date
+          description: Must not be after today in the organization's timezone (422 VALIDATION_ERROR).
         method:
           type: string
           minLength: 1
@@ -7030,6 +7031,25 @@ components:
         balance_due:
           type: string
 
+    CurrencyTotals:
+      type: object
+      required: [currency, total_invoiced, total_collected, outstanding_balance, monthly_revenue_collected]
+      properties:
+        currency: { type: string }
+        total_invoiced: { type: string }
+        total_collected: { type: string }
+        outstanding_balance: { type: string }
+        monthly_revenue_collected: { type: string }
+
+    PaymentWithCurrency:
+      description: A payment plus its invoice's currency.
+      allOf:
+        - $ref: "#/components/schemas/PaymentPublic"
+        - type: object
+          required: [currency]
+          properties:
+            currency: { type: string }
+
     FinancialSummaryPublic:
       type: object
       description: >
@@ -7037,9 +7057,13 @@ components:
         all-time cumulative; monthly_revenue_collected is the one
         period-scoped metric, for the window named by period_start/
         period_end (see the GET .../invoices/financial-summary
-        endpoint's own description).
+        endpoint's own description). The four scalar money fields are
+        null when more than one currency is involved; currency_totals
+        always has the per-currency figures.
       required:
         [
+          currency,
+          currency_totals,
           total_invoiced,
           total_collected,
           outstanding_balance,
@@ -7050,12 +7074,30 @@ components:
           recent_payments,
         ]
       properties:
+        currency:
+          type: string
+          nullable: true
+          description: >
+            The one currency every figure is in, or null when invoices or
+            payments exist in more than one currency (F-01).
+        currency_totals:
+          type: array
+          description: >
+            One row per currency, the organization's own currency first,
+            then alphabetically. Amounts are never added across
+            currencies. Always at least one row (zeros in the
+            organization's currency when nothing is recorded).
+          items:
+            $ref: "#/components/schemas/CurrencyTotals"
         total_invoiced:
           type: string
+          nullable: true
         total_collected:
           type: string
+          nullable: true
         outstanding_balance:
           type: string
+          nullable: true
         overdue_invoice_count:
           type: integer
           minimum: 0
@@ -7067,11 +7109,12 @@ components:
           format: date
         monthly_revenue_collected:
           type: string
+          nullable: true
         recent_payments:
           type: array
           description: The latest 10 payments across the organization, newest first.
           items:
-            $ref: "#/components/schemas/PaymentPublic"
+            $ref: "#/components/schemas/PaymentWithCurrency"
 
     OverviewAnalyticsPublic:
       type: object
@@ -7093,6 +7136,7 @@ components:
           open_requests,
           monthly_invoiced,
           monthly_collected,
+          money_by_currency,
         ]
       properties:
         period_start:
@@ -7124,6 +7168,21 @@ components:
           type: string
           nullable: true
           description: Null when the caller lacks FINANCIAL_REPORTS_VIEW.
+        money_by_currency:
+          type: array
+          nullable: true
+          description: >
+            Invoiced and collected in the period, one row per currency
+            (F-01), the organization's own currency first. Null when the
+            caller lacks FINANCIAL_REPORTS_VIEW. monthly_invoiced and
+            monthly_collected are null when this has more than one row.
+          items:
+            type: object
+            required: [currency, invoiced, collected]
+            properties:
+              currency: { type: string }
+              invoiced: { type: string }
+              collected: { type: string }
 
     EmployeePerformancePublic:
       type: object
@@ -7189,9 +7248,12 @@ components:
         genuinely period-scoped ones: revenue_by_day (never zero-filled
         - one entry per day that actually had a payment) and
         invoice_distribution (a count of this organization's invoices,
-        grouped by status, issued within the period).
+        grouped by status, issued within the period). Money is grouped
+        by currency (F-01): see FinancialSummaryPublic.
       required:
         [
+          currency,
+          currency_totals,
           total_invoiced,
           total_collected,
           outstanding_balance,
@@ -7204,12 +7266,30 @@ components:
           invoice_distribution,
         ]
       properties:
+        currency:
+          type: string
+          nullable: true
+          description: >
+            The one currency every figure is in, or null when invoices or
+            payments exist in more than one currency (F-01).
+        currency_totals:
+          type: array
+          description: >
+            One row per currency, the organization's own currency first,
+            then alphabetically. Amounts are never added across
+            currencies. Always at least one row (zeros in the
+            organization's currency when nothing is recorded).
+          items:
+            $ref: "#/components/schemas/CurrencyTotals"
         total_invoiced:
           type: string
+          nullable: true
         total_collected:
           type: string
+          nullable: true
         outstanding_balance:
           type: string
+          nullable: true
         overdue_invoice_count:
           type: integer
           minimum: 0
@@ -7221,19 +7301,23 @@ components:
           format: date
         monthly_revenue_collected:
           type: string
+          nullable: true
         recent_payments:
           type: array
           items:
-            $ref: "#/components/schemas/PaymentPublic"
+            $ref: "#/components/schemas/PaymentWithCurrency"
         revenue_by_day:
           type: array
           items:
             type: object
-            required: [date, amount]
+            required: [date, currency, amount]
+            description: One entry per day and currency that had a payment.
             properties:
               date:
                 type: string
                 format: date
+              currency:
+                type: string
               amount:
                 type: string
         invoice_distribution:
