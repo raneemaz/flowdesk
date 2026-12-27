@@ -1013,3 +1013,16 @@ Not done in this stage: no production or staging run, and no commit (awaiting ap
 | Migration | applied to `patchtest` and `patchpreview` only; production needs `flask db upgrade` |
 
 Not done in this stage: no production or staging run, no WebKit recheck of F-22/F-24, and no commit (awaiting approval). The plan's status lines for Stages 1–6 are stale; the log is the record, and the plan will be synced in Stage 9.
+
+## Stage 9: verification and release gate (2026-12-27, local only)
+
+Full write-up: [FINAL-REPORT.md](FINAL-REPORT.md). Evidence in brief:
+
+- **Plan sync:** every status line in REMEDIATION-PLAN.md now matches this log; no NOT FIXED remains apart from the new F-26.
+- **Per-role workflows: 35 of 35.** Scratch server on port 5003 against the `demoseed` schema (Redis DB 7), brought to migration head first. Owner, Manager, Employee, Accountant and Customer Support each ran their real jobs end to end (task lifecycle with approval; invoice, part payment, void with reason, cancel; every D3 request path), plus the refusals in `app/authz/permissions.py`. Two script mistakes on the first run (a missing required `period` parameter; the payment response nests `payment`) were mine and were fixed before the counted run.
+- **Tenant and security probe: 62 of 62.** The audit's `probe.py` on the preview, with expectations updated where the product changed, plus TN-7..9 and AZ-8 for the void and request routes. FN-17 (second void returns 200) and FN-12 (empty draft saved) first failed as written; both were confirmed as correct behaviour live: a second void changes nothing and logs nothing, and issuing an empty draft is refused with 422.
+- **Dependencies:** `npm audit` 0; `pip-audit==2.9.0` (the CI command) no known vulnerabilities, 1 documented ignore.
+- **Load test** (audit script, dev server): no errors at 1–50 parallel clients; throughput 10–20% below the audit's. Analytics employees went from 32 to 472 ms p50 because the preview org grew from 2 to 122 members in Stage 3; the per-member query loop is recorded as **F-26 (NOT FIXED)**.
+- **Rollback finding:** migration `3c9e5b7a1d42` renames `organizations.logo`, so pre-release code can't run on the upgraded schema. The rollback plan therefore rolls back within the branch (not below `50c3bcc`, and not below `4757076` once any payment is voided).
+- **Readiness score:** 95/100 on local evidence (audit 63). **Verdict: READY FOR STAGING**; production waits on the staging checks in FINAL-REPORT.md §1 and on D5.
+- **Cleanup:** the scratch server on port 5003 was stopped. Preview and `demoseed` contain the probe's test objects (scratch schemas only).

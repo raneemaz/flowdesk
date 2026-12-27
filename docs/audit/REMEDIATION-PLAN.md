@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-26
 **Source:** [MASTER-AUDIT.md](MASTER-AUDIT.md). The audit text is kept as it was; finding statuses are tracked here and in [REMEDIATION-LOG.md](REMEDIATION-LOG.md).
-**Status:** plan only. No code has been changed for remediation yet.
+**Status:** Stages 0–8 committed on `security/apply-patches` (not pushed or merged); Stage 9 (release gate) done; see FINAL-REPORT.md. Per-finding statuses below match REMEDIATION-LOG.md.
 
 ## 1. Baseline (Phase 1 inspection)
 
@@ -68,7 +68,7 @@ Format per finding:
 - **Fix:** commit the current state as a baseline commit on `security/apply-patches` before any remediation, so every fix below is a separate, reviewable diff. Merging to `main` and deploying are separate steps that you control.
 - **Risk:** none to the code. Needs your explicit "commit".
 - **Verify:** `git log` shows the baseline; the suite still passes.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED, Stage 0 (baseline commit 50c3bcc on `security/apply-patches`; not merged to `main`).
 
 **F-01: Totals mix currencies; form ignores organization currency** (P1, blocker)
 - **FE:** `InvoiceFormPage`, `InvoiceListPage` summary, `AccountantDashboard`, `SummaryWidgets`, `AnalyticsPage` (finance tab).
@@ -78,7 +78,7 @@ Format per finding:
 - **Fix:** default the form to `organization.currency`. Aggregations `GROUP BY currency`, with the API returning `totals_by_currency` as a list and the existing scalar fields kept for one release, filled only when a single currency exists, so old clients don't break. The UI shows one line per currency.
 - **Risk:** API shape change for analytics, dashboard and AI facts; the AI prompt needs updating so it doesn't add figures.
 - **Verify:** pytest with EUR + USD invoices and payments, checking each total per currency. Vitest checks the labels and the default currency. A browser check reproduces the audit case (383.50 EUR + 1,000 USD).
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 1.
 
 **F-11: Future-dated payments counted as collected** (P2)
 - **BE:** `payments/schemas.py` or service (needs the organization timezone, so the check goes in the service).
@@ -87,7 +87,7 @@ Format per finding:
 - **Fix:** 422 if `payment_date` is after today in the organization's timezone. FE: `max` on the date input.
 - **Risk:** timezone edge at midnight; a test for both sides is needed.
 - **Verify:** pytest for today accepted, tomorrow refused, and the timezone boundary.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 1.
 
 **F-13: No request body or text size limit** (P2, security)
 - **BE:** `config.py` (`MAX_CONTENT_LENGTH`, 1 MB); a 413 handler in `errors.py`; `max_length` 10,000 on descriptions, notes, comments and resolution notes in the tasks, customers, requests, invoices and payments schemas. The logo route keeps its own limit.
@@ -95,7 +95,7 @@ Format per finding:
 - **Deps:** none.
 - **Risk:** existing rows over the limit can't be re-saved unchanged. I'll check whether the preview data has any.
 - **Verify:** pytest: a 2 MB body gets 413 with the JSON envelope; 10,001 characters get 422; logo upload still works.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 1.
 
 **F-17: Due before issue accepted; any 3-letter currency accepted** (P3)
 - **BE:** `invoices/schemas.py` create and update validators; the organization currency validator.
@@ -104,7 +104,7 @@ Format per finding:
 - **Fix:** due ≥ issue; currency in an ISO 4217 list (a static list in code, no new dependency).
 - **Risk:** existing invoices with odd currencies stay readable; only writes are validated.
 - **Verify:** pytest.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 1.
 
 **F-16: Duplicate department names** (P3)
 - **BE:** department service: 409 on a duplicate active name, case-insensitive.
@@ -121,7 +121,7 @@ Format per finding:
 - **Deps:** D2; the F-01 aggregation code (both touch the same sums: do F-01 first).
 - **Risk:** every `sum(Payment.amount)` must exclude voided rows. I'll grep and test each one. Idempotency keys stay unique.
 - **Verify:** pytest: void → status recomputed → cancel allowed; a Manager or Employee gets 403; cross-tenant gets 404; a double void is idempotent; totals and analytics updated. Browser: record → void → cancel.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 2.
 
 **F-02: Pickers and calendar capped at 100** (P1, blocker)
 - **FE:** a new `CustomerCombobox` and `EmployeeCombobox` (server `?search=`, debounced) replacing the 13 call sites. The calendar fetches every page of its range, or uses a count endpoint, and shows "+N more" per day.
@@ -130,7 +130,7 @@ Format per finding:
 - **Deps:** none.
 - **Risk:** forms that pre-fill a selected customer outside the first page need that record fetched by id.
 - **Verify:** vitest for each combobox; browser check with the 3,003 preview customers (pick #2,500) and the December calendar (3,397 tasks).
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 3.
 
 **F-04: Linear request workflow** (P1)
 - **BE:** `_REQUEST_TRANSITIONS` and the assignee subset; a reason is required for close-from-new/assigned.
@@ -139,7 +139,7 @@ Format per finding:
 - **Deps:** D3.
 - **Risk:** analytics "resolution time" when reopened (use the last resolution).
 - **Verify:** pytest per new edge and role; existing edges unchanged.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 4.
 
 ### Priority 3: reliability and operations
 
@@ -148,40 +148,40 @@ Format per finding:
 - **FE:** optional `@sentry/react` behind `VITE_SENTRY_DSN`.
 - **Deps:** none. **Partly BLOCKED:** a real Sentry project and DSN are external accounts I can't create; alerting is platform configuration.
 - **Verify:** pytest checks the header echo and that log records carry the ID. The Sentry no-op without a DSN gets a unit test. Delivery: NOT VERIFIABLE locally.
-- **Status:** NOT FIXED.
+- **Status:** FIXED BUT NOT FULLY VERIFIED, Stage 6. Real Sentry delivery and alert rules need accounts.
 
 **F-06: No verified restore; operations docs removed** (P1, blocker)
 - **Docs:** new `docs/OPERATIONS.md` covering deploy, migrate, roll back, back up, restore, Celery worker and beat on Render, env vars, secret rotation, and the incident checklist. Fix the `backup_db.sh` pointer.
 - **Drill:** this database user can't create databases. I can drill a **schema-level** dump and restore (`patchpreview` → a new scratch schema, row counts compared). A full restore into a fresh database stays BLOCKED until a staging database exists.
 - **Verify:** drill log with counts.
-- **Status:** NOT FIXED.
+- **Status:** PARTIALLY FIXED, Stage 6. A full-database restore is BLOCKED until a staging database exists.
 
 **F-18: Health ignores Redis** (P3)
 - **BE:** `/health/ready` checks the database and Redis with short timeouts; 503 on failure.
 - **Verify:** pytest with Redis mocked down; live check by pointing the preview at a dead Redis port.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 6.
 
 **F-09: Expired session leaves the shell up** (P2)
 - **FE:** `QueryCache` and `MutationCache` `onError`: a 401 clears auth and redirects to `/login` with `from`.
 - **Verify:** vitest; browser: revoke the session, click Tasks, land on /login, log in, return.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 5.
 
 **F-10: Outage looks like logout; non-JSON crashes parsing** (P2)
 - **FE:** guarded parse in `client.ts` (`SERVER_UNAVAILABLE`); a network error, 502, 503 or 504 doesn't log you out; a "Can't reach FlowDesk" banner with retry.
 - **Deps:** F-09 (same error plumbing).
 - **Verify:** vitest; browser with the preview backend stopped.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 5.
 
 **Celery hardening** (audit Phase 18, row 11)
 - **BE:** `task_acks_late=True`, `task_reject_on_worker_lost=True`, a visibility timeout above the longest job deadline. AI jobs are already idempotent by job id; I'll confirm before turning this on.
 - **Verify:** pytest config test. A worker-kill test is possible locally (Memurai); I'll attempt it.
-- **Status:** NOT FIXED.
+- **Status:** FIXED BUT NOT FULLY VERIFIED, Stage 6. The automatic redelivery sweep runs only on Linux.
 
 **F-19: CI scope; e2e writes into the dev database** (P3)
 - **CI:** Playwright job with Postgres and Redis services; ruff and eslint steps if their configs exist; Dependabot; `pip-audit` and `npm audit`.
 - **E2E:** dedicated ports with `reuseExistingServer: false`.
 - **Verify:** YAML lint locally. Running CI needs a push: NOT VERIFIED until you push.
-- **Status:** NOT FIXED.
+- **Status:** FIXED BUT NOT FULLY VERIFIED, Stage 6. The CI workflow runs only after a push.
 
 ### Priority 4: missing specification requirements
 
@@ -213,11 +213,11 @@ Format per finding:
 
 | ID | Fix | Verify | Status |
 |---|---|---|---|
-| F-08 | Catch-all 404 route, root `errorElement` with Reload and Home buttons | vitest; browser | NOT FIXED |
-| F-12 | Unread count: `refetchInterval` 60 s and refetch on focus | vitest | NOT FIXED |
-| F-21 | `formatMoney(amount, currency)` using `Intl.NumberFormat`, everywhere money is shown (done with F-01) | vitest | NOT FIXED |
+| F-08 | Catch-all 404 route, root `errorElement` with Reload and Home buttons | vitest; browser | FIXED AND VERIFIED (locally), Stage 5 |
+| F-12 | Unread count: `refetchInterval` 60 s and refetch on focus | vitest | FIXED AND VERIFIED (locally), Stage 5 |
+| F-21 | `formatMoney(amount, currency)` using `Intl.NumberFormat`, everywhere money is shown (done with F-01) | vitest | FIXED AND VERIFIED (locally), Stage 1 |
 | F-22 | Collapse list filters behind a "Filters" button under the `md` breakpoint | Playwright mobile screenshots | FIXED AND VERIFIED (locally, Chromium), Stage 8 |
-| F-23 | `useBlocker` and `beforeunload` on dirty invoice, task and request forms | vitest | NOT FIXED |
+| F-23 | `useBlocker` and `beforeunload` on dirty invoice, task and request forms | vitest | FIXED AND VERIFIED (locally), Stage 5; invoice form only, dialogs not covered |
 | F-24 | 24 px minimum (44 px on touch) for calendar "+" and board controls | Playwright target-size re-scan | FIXED AND VERIFIED (locally, Chromium), Stage 8 |
 
 ### Priority 6: performance
@@ -226,6 +226,12 @@ Format per finding:
 - **DB:** **additive migration**: composite indexes `(organization_id, created_at DESC)` on `activity_logs` and `(recipient_membership_id, created_at DESC)` on `notifications`. No index drops in this round; that comes later after measurement.
 - **Verify:** `EXPLAIN ANALYZE` before and after on the preview data volume.
 - **Status:** FIXED AND VERIFIED (locally), Stage 8. Additive migration `e5b1c7d2a904`; the retention part waits for D5. See REMEDIATION-LOG.md.
+
+
+**F-26: Employee performance analytics runs about five queries per member** (P3; found in Stage 9)
+- **BE:** `analytics/service.py` `get_employee_performance` loops over every active member. Replace with grouped queries (assigned counts and completion rows by assignee, names in one join). No schema change.
+- **Verify:** the same response for a seeded org; query count independent of member count; p50 well under 100 ms at 122 members (now 472 ms).
+- **Status:** NOT FIXED. Awaiting your go-ahead.
 
 ## 4. Dependencies
 
