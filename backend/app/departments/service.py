@@ -1,5 +1,7 @@
 import uuid
 
+from sqlalchemy import func
+
 from app.errors import APIError
 from app.extensions import db
 from app.models import Department, DepartmentStatus, Membership, MembershipStatus
@@ -42,6 +44,29 @@ def _set_name(department: Department, name: str) -> None:
         raise APIError(str(exc), status_code=422, code="VALIDATION_ERROR", details={"name": str(exc)})
 
 
+def _ensure_name_available(organization_id: uuid.UUID, name: str, *, exclude_id: uuid.UUID | None = None) -> None:
+    """F-16: two active departments in one organization can't share a
+    name, ignoring case and surrounding spaces (the model already trims).
+    Inactive departments don't count, so a retired name can be reused,
+    and reactivating one is refused while its name is taken. Checked in
+    the service only: a unique index would fail to build wherever
+    duplicates already exist."""
+    query = db.session.query(Department.id).filter(
+        Department.organization_id == organization_id,
+        Department.status == DepartmentStatus.ACTIVE,
+        func.lower(Department.name) == name.strip().lower(),
+    )
+    if exclude_id is not None:
+        query = query.filter(Department.id != exclude_id)
+    if query.first() is not None:
+        raise APIError(
+            f'A department named "{name.strip()}" already exists.',
+            status_code=409,
+            code="DEPARTMENT_NAME_TAKEN",
+            details={"name": "an active department already has this name"},
+        )
+
+
 def create_department(
     organization_id: uuid.UUID,
     *,
@@ -53,6 +78,7 @@ def create_department(
 
     department = Department(organization_id=organization_id, description=description)
     _set_name(department, name)
+    _ensure_name_available(organization_id, department.name)
     department.manager_membership_id = manager_membership_id
 
     db.session.add(department)
@@ -82,6 +108,14 @@ def update_department(organization_id: uuid.UUID, department_id: uuid.UUID, fiel
 
     if "manager_membership_id" in fields:
         _validate_manager_membership(organization_id, fields["manager_membership_id"])
+
+    # F-16: check the resulting name before changing anything, so a
+    # refusal leaves the row untouched (and unflushed).
+    resulting_status = fields.get("status", department.status)
+    if ("name" in fields or "status" in fields) and resulting_status == DepartmentStatus.ACTIVE:
+        candidate = fields.get("name", department.name)
+        if isinstance(candidate, str) and candidate.strip():
+            _ensure_name_available(organization_id, candidate, exclude_id=department.id)
 
     if "name" in fields:
         _set_name(department, fields["name"])

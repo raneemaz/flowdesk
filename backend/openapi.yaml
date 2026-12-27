@@ -1745,6 +1745,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: An active department in this organization already has this name, compared without case or surrounding spaces (DEPARTMENT_NAME_TAKEN)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           description: Validation failed, or manager_membership_id is not a real active membership in this org
           content:
@@ -1855,6 +1861,12 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Department does not exist, or belongs to a different organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The resulting active department would share its name with another active department in this organization, compared without case or surrounding spaces (DEPARTMENT_NAME_TAKEN). Checked when the name changes or a department is reactivated; nothing is changed.
           content:
             application/json:
               schema:

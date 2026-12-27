@@ -83,6 +83,8 @@ class Notification(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
             unique=True,
             postgresql_where=text("dedupe_key IS NOT NULL"),
         ),
+        # F-25: the Notifications page lists one recipient's rows, newest first.
+        Index("ix_notifications_recipient_created_at", "recipient_membership_id", text("created_at DESC")),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(

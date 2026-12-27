@@ -28,6 +28,16 @@ function renderAt(path: string) {
 }
 
 describe("legal pages", () => {
+  it("says that deleting a task leaves its title in the activity record (F-15)", () => {
+    renderAt("/privacy");
+
+    const retention = document.getElementById("retention");
+    expect(retention).not.toBeNull();
+    expect(retention).toHaveTextContent(
+      "removes it permanently, but the activity record keeps an entry saying who deleted it and when, including its title.",
+    );
+  });
+
   it("shows the privacy policy with a contents list that links to each section", () => {
     renderAt("/privacy");
 

@@ -22,6 +22,7 @@ import { PRIORITY_OPTIONS, STATUS_OPTIONS } from "@/features/requests/constants"
 import { canManageRequests } from "@/features/requests/permissions";
 import { createRequestSchema, type CreateRequestFormValues } from "@/features/requests/schemas";
 import type { RequestPriority, RequestStatus } from "@/types/customerRequest";
+import { countActiveFilters, FilterPanel } from "@/components/FilterPanel";
 
 const PER_PAGE = 20;
 
@@ -243,7 +244,7 @@ export function RequestListPage() {
           </Dialog>
         )}
 
-        <form className="grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-4 sm:flex sm:flex-wrap sm:items-end" onSubmit={applyFilters}>
+        <FilterPanel onSubmit={applyFilters} activeCount={countActiveFilters(appliedFilters)}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="status-filter">Status</Label>
             <Select
@@ -329,7 +330,7 @@ export function RequestListPage() {
           <Button type="button" variant="outline" onClick={clearFilters}>
             Clear
           </Button>
-        </form>
+        </FilterPanel>
 
         {isPending && <p className="text-sm text-foreground/70">Loading requests…</p>}
 

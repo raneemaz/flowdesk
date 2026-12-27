@@ -913,3 +913,103 @@ F-15 isn't in this stage. The plan puts only its policy-wording fix in Stage 8, 
 | Migration | applied to `patchtest` and `patchpreview` only; production needs `flask db upgrade` before the new code runs |
 
 Not done in this stage: no production or staging run, and no commit (awaiting approval).
+
+## Stage 8: integrity, UX, accessibility, performance (F-16, F-22, F-24, F-25, F-15 wording)
+
+### F-16: Duplicate department names allowed
+
+- **Reproduction:** the preview already held two active departments named "Kitchen" in Northwind Bakery. Creating "kitchen" again through the API succeeded before the fix.
+- **Root cause:** `departments/service.py` trimmed the name but never compared it with the organization's other departments, and there's no database constraint.
+- **Fix:**
+  - `_ensure_name_available()` refuses a name already used by another **active** department in the same organization, compared case-insensitively after trimming. The answer is `409 DEPARTMENT_NAME_TAKEN` with the message `A department named "<name>" already exists.`
+  - `create_department` checks after trimming. `update_department` checks when the name changes or a department is reactivated, and checks **before** changing anything, so a refused request leaves the row as it was.
+  - Inactive departments don't count, so a retired name can be reused. The old department then can't be reactivated under that name until it's renamed.
+  - The frontend already shows `ApiError.message` in the create and edit dialogs, so no frontend change was needed.
+- **No unique index, on purpose:** existing duplicates (like the preview's two "Kitchen" rows) would make such a migration fail, and merging them is a data decision for the owner. The service check covers every write path, since departments are only written through this service. Two simultaneous creates of the same name could still both succeed; that's an accepted gap at this severity.
+- **Test-harness finding:** the first version checked after setting the new name. In pytest-flask, all of a test's requests share one request context and one database session, so the flushed UPDATE kept a row lock, and the test's cleanup `DELETE` waited forever (`pg_stat_activity` showed the connection "idle in transaction"). Reproduced by restoring that version (timeout, exit 124). Real requests are unaffected: two plain-script probes showed every request, including a flush-then-409, ending "idle" after `ROLLBACK` with the row untouched. Checking before mutating removed the hang and is the cleaner order anyway.
+- **Tests:** `test_departments_unique_name.py` (7):
+  - "Kitchen", "kitchen" and "  KITCHEN  " refused with the exact message.
+  - A refused rename changes nothing, not even other fields in the same request.
+  - Renaming a department to its own name in another case is allowed.
+  - A retired name can be reused; reactivating the old one is refused while the name is taken, and allowed with a new name.
+  - The same name in two organizations is allowed.
+  - All 65 department tests pass.
+- **Live (preview, Owner):** "+ New department" → "  KITCHEN " → Enter. The dialog stayed open with the alert `A department named "KITCHEN" already exists.` The network log shows the 409; the list still shows two "Kitchen" departments.
+- **Docs:** `API.md` and `openapi.yaml` (a 409 on create and update).
+- **Status: FIXED AND VERIFIED** (locally). The two existing "Kitchen" duplicates in the preview are left for the owner to rename or merge.
+
+### F-22: Mobile list screens put the filters before the results
+
+- **Reproduction (390 × 844, preview, Owner):** the first result row started at Tasks 864 px, Invoices 1,085 px, Requests 801 px and Customers 545 px. On Tasks and Invoices it was below the first screen.
+- **Fix:** a shared `FilterPanel` (`src/components/FilterPanel.tsx`) replaces the filter `<form>` on Tasks (list and My Tasks), Invoices, Customers, Requests and Employees.
+  - Below `md` (768 px) the form is hidden behind a "Filters" button, which shows how many filters are in use ("Filters (1)") and has `aria-expanded`/`aria-controls`. Searching closes it so the results show.
+  - From `md` up the form is always visible and the button is hidden, so desktop layout is unchanged.
+  - The fields, their state and the search logic are unchanged in each page.
+- **Tests:** `FilterPanel.test.tsx` (4): starts collapsed with the right classes and ARIA, opens on click and closes after searching, shows the count, counts only filled values. The six affected page test files (42 tests) pass unchanged.
+- **Live (390 × 844):**
+  - First row now at Tasks 310 px, Invoices 687 px (the totals summary sits above the table), Customers 303 px, Requests 247 px. On Employees the form is hidden too (`display: none`).
+  - Tasks: opened Filters, set Status to To Do, Search. The panel closed, every row showed "To Do", and the button read "Filters (1)".
+  - At 1280 × 800 the same page showed the form (`display: flex`, still set to To Do) and hid the button.
+- **Status: FIXED AND VERIFIED** (locally, Chromium). WebKit not rechecked.
+
+### F-24: Small touch targets on the calendar and board
+
+- **Reproduction (1280 × 800, mouse):** 210 controls under 24 × 24 px on the calendar (the 20 × 20 "+" buttons, 16 px task chips and "+N more" buttons) and 100 on the board (20 px task title links).
+- **Fix:**
+  - Calendar "+" is 24 × 24, and 44 × 44 on touch screens (Tailwind's `pointer-coarse:` variant, which emits `@media (pointer: coarse)`; confirmed in the built CSS).
+  - Task chips and "+N more" are at least 24 px tall; the phone list's "+N more" is 44 px on touch.
+  - Board title links are at least 24 px tall; the board's status buttons are 44 px on touch (36 px with a mouse, already above 24).
+- **Re-scan (every button, link, select and input in `main`):**
+  - 1280 × 800, mouse: calendar 210 → **0**, board 100 → **0** under 24 px. The "+" measures 24 × 24.
+  - 375 × 812 with touch emulation (`pointer: coarse` true): **0** under 24 px on both. "+" 44 × 44, "+N more" 88 × 44, board status buttons 44 tall, no horizontal scroll.
+- **Tests:** `TaskCalendarPage` and `TaskBoardPage` tests (13) pass. jsdom has no layout, so the sizes are verified by the browser re-scan, not by unit tests.
+- **Status: FIXED AND VERIFIED** (locally, Chromium). Inline links inside table rows are still under 24 px; WCAG 2.5.8 exempts inline links, as the audit noted.
+
+### F-25: Activity and notification lists scan and sort the whole table
+
+- **Reproduction (`patchpreview`: 60,042 activity rows in one organization; 20,368 notifications for one member):** every page read all matching rows and ran a top-N sort.
+
+  | Query | Before | After |
+  | --- | --- | --- |
+  | Activity, page 1 | 60.3 ms (seq scan + sort; first query after start, so partly a cold cache) | 0.06 ms (index scan) |
+  | Activity, page 40 (offset 975) | 14.7 ms (sort) | 2.4 ms (index scan) |
+  | Notifications, page 1 | 5.3 ms (sort) | 0.04 ms (index scan) |
+  | Notifications, unread only | 5.3 ms (sort) | 0.04 ms (index scan) |
+
+- **Fix:** migration `e5b1c7d2a904`, additive only:
+  - `ix_activity_logs_org_created_at` on (`organization_id`, `created_at DESC`).
+  - `ix_notifications_recipient_created_at` on (`recipient_membership_id`, `created_at DESC`). The recipient determines the organization, so it doesn't need the org column.
+  - Built `CONCURRENTLY` (in Alembic's autocommit block) so a live database keeps accepting writes while they build. Downgrade drops just these two. No existing index is dropped, including the now-redundant single-column ones; that cleanup can come later.
+  - The same indexes are declared on the models.
+- **Applied to:** `patchtest` (by the test suite) and `patchpreview` only. Not the user's `public` schema.
+- **Tests:** `test_migrations.py` (3, upgrade and downgrade) passes. The Activity and Notifications pages in the preview load as before.
+- **Not done:** the `count(*)` each page runs for its total still counts every matching row; with these indexes it no longer sorts. The retention part of F-25 belongs to D5 (deferred).
+- **Status: FIXED AND VERIFIED** (locally, preview data). Production needs `flask db upgrade`; building concurrently on a large table takes longer but doesn't block writes.
+
+### F-15: Privacy policy wording about deletion
+
+- **Reproduction:** the policy said "Deleting a task or customer request in FlowDesk removes it permanently". The activity record keeps the title: `task_deleted` (`tasks/service.py:554`) and `request_deleted` (`customer_requests/service.py:590`) both store `{"title": …}`.
+- **Fix:** the sentence now reads "…removes it permanently, but the activity record keeps an entry saying who deleted it and when, including its title." No rule changed; the text now matches what the code does.
+- **Test:** `LegalPages.test.tsx` (+1) checks the new sentence in the retention section.
+- **Open for the owner:** the policy's "last updated" date (`LEGAL_UPDATED`, 28 November 2026) is shared with the Terms page, which didn't change, so I left it. Update it if this counts as a policy change.
+- **Status:** wording **FIXED AND VERIFIED** (locally). The rest of F-15 (account and organization deletion, data export) stays **BLOCKED** on D5.
+
+### Stage 8 results (2026-12-27, local only)
+
+| Finding | Status |
+| --- | --- |
+| F-16 Duplicate department names | FIXED AND VERIFIED (locally); service check, no unique index |
+| F-22 Mobile filters before results | FIXED AND VERIFIED (locally, Chromium) |
+| F-24 Small touch targets | FIXED AND VERIFIED (locally, Chromium) |
+| F-25 Activity and notification list indexes | FIXED AND VERIFIED (locally); additive migration `e5b1c7d2a904` |
+| F-15 Policy wording | Wording FIXED AND VERIFIED; deletion and export BLOCKED on D5 |
+
+| Check | Result |
+| --- | --- |
+| Backend, full suite (`patchtest`) | 1858 passed, 1 skipped (Stage 7: 1851 + 7 new) |
+| Frontend, vitest | 356 passed (Stage 7: 351 + 5 new) |
+| `tsc -b --noEmit` / `vite build` | clean / built |
+| OpenAPI validation | valid (after adding the department 409s) |
+| Migration | applied to `patchtest` and `patchpreview` only; production needs `flask db upgrade` |
+
+Not done in this stage: no production or staging run, no WebKit recheck of F-22/F-24, and no commit (awaiting approval). The plan's status lines for Stages 1–6 are stale; the log is the record, and the plan will be synced in Stage 9.

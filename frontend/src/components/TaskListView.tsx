@@ -17,6 +17,7 @@ import { PRIORITY_OPTIONS, STATUS_OPTIONS } from "@/features/tasks/constants";
 import { canManageTasks } from "@/features/tasks/permissions";
 import { CreateTaskDialog } from "@/features/tasks/CreateTaskDialog";
 import type { TaskPriority, TaskStatus } from "@/types/task";
+import { countActiveFilters, FilterPanel } from "@/components/FilterPanel";
 
 const PER_PAGE = 20;
 
@@ -129,7 +130,7 @@ export function TaskListView({
 
         {canManage && <CreateTaskDialog open={isCreateOpen} onOpenChange={setIsCreateOpen} />}
 
-        <form className="grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-4 sm:flex sm:flex-wrap sm:items-end" onSubmit={applyFilters}>
+        <FilterPanel onSubmit={applyFilters} activeCount={countActiveFilters(appliedFilters)}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="status-filter">Status</Label>
             <Select
@@ -219,7 +220,7 @@ export function TaskListView({
           <Button type="button" variant="outline" onClick={clearFilters}>
             Clear
           </Button>
-        </form>
+        </FilterPanel>
 
         {(isPending || lockedAssigneeLoading) && <p className="text-sm text-foreground/70">Loading tasks…</p>}
 

@@ -110,7 +110,7 @@ Format per finding:
 - **BE:** department service: 409 on a duplicate active name, case-insensitive.
 - **DB:** optional partial unique index. **Not added if duplicates already exist in your real data** (the migration would fail). Service-level check first.
 - **Verify:** pytest.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 8. Service-level check, no unique index (existing duplicates would block it). See REMEDIATION-LOG.md.
 
 ### Priority 2: release blockers and broken workflows
 
@@ -203,7 +203,7 @@ Format per finding:
 
 **F-15: No deletion or export tooling; policy over-promises** (P2)
 - **Deps:** D5. Until then: reword the policy sentence about deletion (the activity log keeps titles).
-- **Status:** BLOCKED on D5 (wording fix possible now).
+- **Status:** BLOCKED on D5. The policy wording was fixed and verified in Stage 8; deletion and export tooling still wait for D5.
 
 **Member deactivation leaves assignments** (audit section 9)
 - **BE/FE:** on deactivation, return the counts of open tasks and requests, and offer reassignment in the UI. No automatic reassignment (that would be a business rule).
@@ -216,16 +216,16 @@ Format per finding:
 | F-08 | Catch-all 404 route, root `errorElement` with Reload and Home buttons | vitest; browser | NOT FIXED |
 | F-12 | Unread count: `refetchInterval` 60 s and refetch on focus | vitest | NOT FIXED |
 | F-21 | `formatMoney(amount, currency)` using `Intl.NumberFormat`, everywhere money is shown (done with F-01) | vitest | NOT FIXED |
-| F-22 | Collapse list filters behind a "Filters" button under the `md` breakpoint | Playwright mobile screenshots | NOT FIXED |
+| F-22 | Collapse list filters behind a "Filters" button under the `md` breakpoint | Playwright mobile screenshots | FIXED AND VERIFIED (locally, Chromium), Stage 8 |
 | F-23 | `useBlocker` and `beforeunload` on dirty invoice, task and request forms | vitest | NOT FIXED |
-| F-24 | 24 px minimum (44 px on touch) for calendar "+" and board controls | Playwright target-size re-scan | NOT FIXED |
+| F-24 | 24 px minimum (44 px on touch) for calendar "+" and board controls | Playwright target-size re-scan | FIXED AND VERIFIED (locally, Chromium), Stage 8 |
 
 ### Priority 6: performance
 
 **F-25: Activity and notification lists scan and sort**
 - **DB:** **additive migration**: composite indexes `(organization_id, created_at DESC)` on `activity_logs` and `(recipient_membership_id, created_at DESC)` on `notifications`. No index drops in this round; that comes later after measurement.
 - **Verify:** `EXPLAIN ANALYZE` before and after on the preview data volume.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 8. Additive migration `e5b1c7d2a904`; the retention part waits for D5. See REMEDIATION-LOG.md.
 
 ## 4. Dependencies
 

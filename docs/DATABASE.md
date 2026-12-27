@@ -863,6 +863,8 @@ changes to *one specific* entity type only).
 | `metadata` | JSONB, nullable | mapped as the Python attribute `metadata_` (`metadata` is reserved on `db.Model`) but stored and serialized under the column/API name `metadata` - "safe metadata only" (titles, amounts, statuses, ids) is a calling-discipline documented on `app.models.activity.ActivityLog`, not something this column enforces at runtime |
 | `created_at` | timestamptz | **no `updated_at`** - immutable audit trail (FR-037), same append-only reasoning as `task_histories`/`request_histories` |
 
+Composite index `ix_activity_logs_org_created_at` on (`organization_id`, `created_at DESC`) (F-25, migration `e5b1c7d2a904`) serves the Activity page, which filters by organization and lists newest first.
+
 **No create/update/delete endpoint exists for this table** - every row
 is written as a side effect of the business action it describes, via
 `log_activity()` called alongside (and committed in the same
@@ -959,6 +961,8 @@ No trigger ever notifies the actor about their own action.
 | `dedupe_key` | varchar(200), nullable | F-07: names a scheduled reminder; `NULL` for event notifications. Partial unique index `uq_notifications_recipient_dedupe_key` on (`recipient_membership_id`, `dedupe_key`) `WHERE dedupe_key IS NOT NULL`. Not in the public shape |
 | `read_at` | timestamptz, nullable, indexed | unread = `NULL` - same "nullable timestamp as a state flag" idiom as `invitations.accepted_at`/`cancelled_at`, rather than a separate boolean that could drift out of sync |
 | `created_at`, `updated_at` | timestamptz | standard `TimestampMixin`, **not** the append-only treatment `activity_logs`/`task_histories` use - marking a notification read is a real update to the row, not a new historical fact. `updated_at` exists as a column but, like `invitations`, isn't surfaced in `to_public_dict()` since the spec's own field list for this entity doesn't include it |
+
+Composite index `ix_notifications_recipient_created_at` on (`recipient_membership_id`, `created_at DESC`) (F-25, migration `e5b1c7d2a904`) serves the Notifications page, which lists one recipient's rows newest first.
 
 **No `Permission` exists for this entity** - checked against spec
 Section 7.2's own baseline matrix, which has no notification row at
