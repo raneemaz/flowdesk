@@ -60,3 +60,4 @@ Thumbs.db
 *.pid
 docker-compose.override.yml
 .env.example
+.claude/
