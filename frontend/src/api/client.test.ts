@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { apiFetch, apiFetchWithMeta, ApiError } from "@/api/client";
+import { apiFetch, apiFetchWithMeta, ApiError, onConnectionChange, onSessionLost } from "@/api/client";
 
 function mockFetchOnce(body: unknown, status = 200) {
   vi.stubGlobal(
@@ -134,3 +134,83 @@ describe("apiFetchWithMeta", () => {
     await expect(apiFetchWithMeta("/whatever")).rejects.toBeInstanceOf(ApiError);
   });
 });
+
+// F-09: a request refused because the session is gone tells the app,
+// so it can sign the tab out instead of showing "Authentication
+// required." in every panel.
+describe("session loss", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["UNAUTHENTICATED", "SESSION_ENDED"])("reports a %s 401 to the session-lost listeners", async (code) => {
+    const listener = vi.fn();
+    const unsubscribe = onSessionLost(listener);
+    mockFetchOnce({ success: false, error: { code, message: "Authentication required.", details: {} } }, 401);
+
+    await expect(apiFetch("/organizations")).rejects.toMatchObject({ status: 401, code });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("does not report a wrong password (INVALID_CREDENTIALS) or a 403", async () => {
+    const listener = vi.fn();
+    const unsubscribe = onSessionLost(listener);
+    mockFetchOnce({ success: false, error: { code: "INVALID_CREDENTIALS", message: "Invalid.", details: {} } }, 401);
+    await expect(apiFetch("/auth/login")).rejects.toBeInstanceOf(ApiError);
+    mockFetchOnce({ success: false, error: { code: "FORBIDDEN", message: "No.", details: {} } }, 403);
+    await expect(apiFetch("/organizations/x")).rejects.toBeInstanceOf(ApiError);
+
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});
+
+// F-10: an outage must not look like being logged out, and a proxy's
+// HTML error page must not crash the JSON parse.
+describe("server unreachable", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("turns a non-JSON reply (a proxy's 502 page) into a SERVER_UNAVAILABLE ApiError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ status: 502, json: () => Promise.reject(new SyntaxError("Unexpected token <")) }),
+    );
+
+    await expect(apiFetch("/organizations")).rejects.toMatchObject({ status: 502, code: "SERVER_UNAVAILABLE" });
+  });
+
+  it("turns a failed connection into a NETWORK_ERROR ApiError", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+    await expect(apiFetch("/organizations")).rejects.toMatchObject({ status: 0, code: "NETWORK_ERROR" });
+  });
+
+  it("reports unreachable, then reachable again on the next reply", async () => {
+    mockFetchOnce({ success: true, message: "ok", data: 1 });
+    await apiFetch("/a"); // start from "reachable"
+    const listener = vi.fn();
+    const unsubscribe = onConnectionChange(listener);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    await expect(apiFetch("/a")).rejects.toBeInstanceOf(ApiError);
+    mockFetchOnce({ success: true, message: "ok", data: 1 });
+    await apiFetch("/a");
+
+    expect(listener.mock.calls.map((call) => call[0])).toEqual([false, true]);
+    unsubscribe();
+  });
+
+  it("does not treat a 401 as the server being unreachable", async () => {
+    const listener = vi.fn();
+    const unsubscribe = onConnectionChange(listener);
+    mockFetchOnce({ success: false, error: { code: "UNAUTHENTICATED", message: "x", details: {} } }, 401);
+    await expect(apiFetch("/a")).rejects.toBeInstanceOf(ApiError);
+
+    expect(listener).not.toHaveBeenCalledWith(false);
+    unsubscribe();
+  });
+});
+

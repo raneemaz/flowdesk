@@ -1,8 +1,9 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { createBrowserRouter } from "react-router-dom";
+import { createBrowserRouter, type RouteObject } from "react-router-dom";
 
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { AuthPageSkeleton } from "@/components/PageSkeleton";
+import { NotFoundPage, RouteErrorPage } from "@/pages/StatusPages";
 import { ProtectedRoute } from "@/routes/ProtectedRoute";
 
 // Every page is its own code-split chunk, fetched the first time its
@@ -50,48 +51,59 @@ function standalone(page: ReactNode) {
   return <Suspense fallback={<AuthPageSkeleton />}>{page}</Suspense>;
 }
 
-export const router = createBrowserRouter([
-  { path: "/welcome", element: standalone(<LandingPage />) },
-  { path: "/login", element: standalone(<LoginPage />) },
-  { path: "/register", element: standalone(<RegisterPage />) },
-  { path: "/verify-email", element: standalone(<VerifyEmailPage />) },
-  { path: "/forgot-password", element: standalone(<ForgotPasswordPage />) },
-  { path: "/reset-password", element: standalone(<ResetPasswordPage />) },
-  { path: "/privacy", element: standalone(<PrivacyPolicyPage />) },
-  { path: "/terms", element: standalone(<TermsPage />) },
+// F-08: a root route whose errorElement catches any page that throws
+// (or a code-split chunk that fails to load after a deploy), and a
+// catch-all for unknown URLs.
+export const routes: RouteObject[] = [
   {
-    element: <ProtectedRoute />,
+    errorElement: <RouteErrorPage />,
     children: [
+      { path: "/welcome", element: standalone(<LandingPage />) },
+      { path: "/login", element: standalone(<LoginPage />) },
+      { path: "/register", element: standalone(<RegisterPage />) },
+      { path: "/verify-email", element: standalone(<VerifyEmailPage />) },
+      { path: "/forgot-password", element: standalone(<ForgotPasswordPage />) },
+      { path: "/reset-password", element: standalone(<ResetPasswordPage />) },
+      { path: "/privacy", element: standalone(<PrivacyPolicyPage />) },
+      { path: "/terms", element: standalone(<TermsPage />) },
       {
-        element: <DashboardLayout />,
+        element: <ProtectedRoute />,
         children: [
-          { path: "/", element: <HomePage /> },
-          { path: "/organizations/new", element: <CreateOrganizationPage /> },
-          { path: "/invitations/accept", element: <AcceptInvitationPage /> },
-          { path: "/employees", element: <EmployeeDirectoryPage /> },
-          { path: "/employees/:membershipId", element: <EmployeeProfilePage /> },
-          { path: "/departments", element: <DepartmentsPage /> },
-          { path: "/tasks", element: <TaskListPage /> },
-          { path: "/tasks/board", element: <TaskBoardPage /> },
-          { path: "/tasks/calendar", element: <TaskCalendarPage /> },
-          { path: "/tasks/mine", element: <MyTasksPage /> },
-          { path: "/tasks/:taskId", element: <TaskDetailPage /> },
-          { path: "/customers", element: <CustomerListPage /> },
-          { path: "/customers/:customerId", element: <CustomerDetailPage /> },
-          { path: "/requests", element: <RequestListPage /> },
-          { path: "/requests/:requestId", element: <RequestDetailPage /> },
-          { path: "/invoices", element: <InvoiceListPage /> },
-          { path: "/invoices/new", element: <InvoiceFormPage /> },
-          { path: "/invoices/:invoiceId", element: <InvoiceDetailPage /> },
-          { path: "/invoices/:invoiceId/edit", element: <InvoiceFormPage /> },
-          { path: "/notifications", element: <NotificationsPage /> },
-          { path: "/analytics", element: <AnalyticsPage /> },
-          { path: "/ai-reports", element: <AIReportsPage /> },
-          { path: "/ai-reports/:reportId", element: <AIReportDetailPage /> },
-          { path: "/activity", element: <ActivityPage /> },
-          { path: "/settings", element: <SettingsPage /> },
+          {
+            element: <DashboardLayout />,
+            children: [
+              { path: "/", element: <HomePage /> },
+              { path: "/organizations/new", element: <CreateOrganizationPage /> },
+              { path: "/invitations/accept", element: <AcceptInvitationPage /> },
+              { path: "/employees", element: <EmployeeDirectoryPage /> },
+              { path: "/employees/:membershipId", element: <EmployeeProfilePage /> },
+              { path: "/departments", element: <DepartmentsPage /> },
+              { path: "/tasks", element: <TaskListPage /> },
+              { path: "/tasks/board", element: <TaskBoardPage /> },
+              { path: "/tasks/calendar", element: <TaskCalendarPage /> },
+              { path: "/tasks/mine", element: <MyTasksPage /> },
+              { path: "/tasks/:taskId", element: <TaskDetailPage /> },
+              { path: "/customers", element: <CustomerListPage /> },
+              { path: "/customers/:customerId", element: <CustomerDetailPage /> },
+              { path: "/requests", element: <RequestListPage /> },
+              { path: "/requests/:requestId", element: <RequestDetailPage /> },
+              { path: "/invoices", element: <InvoiceListPage /> },
+              { path: "/invoices/new", element: <InvoiceFormPage /> },
+              { path: "/invoices/:invoiceId", element: <InvoiceDetailPage /> },
+              { path: "/invoices/:invoiceId/edit", element: <InvoiceFormPage /> },
+              { path: "/notifications", element: <NotificationsPage /> },
+              { path: "/analytics", element: <AnalyticsPage /> },
+              { path: "/ai-reports", element: <AIReportsPage /> },
+              { path: "/ai-reports/:reportId", element: <AIReportDetailPage /> },
+              { path: "/activity", element: <ActivityPage /> },
+              { path: "/settings", element: <SettingsPage /> },
+            ],
+          },
         ],
       },
+      { path: "*", element: <NotFoundPage /> },
     ],
   },
-]);
+];
+
+export const router = createBrowserRouter(routes);

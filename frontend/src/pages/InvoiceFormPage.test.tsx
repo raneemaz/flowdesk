@@ -168,6 +168,46 @@ describe("InvoiceFormPage - create", () => {
     await waitFor(() => expect(screen.getByLabelText("Currency")).toHaveValue("EUR"));
   });
 
+  it("asks before leaving a half-filled invoice, and stays on Keep it (F-23)", async () => {
+    mockAuthenticated("owner");
+    const user = userEvent.setup();
+
+    renderPage("/invoices/new");
+    await user.type(await screen.findByLabelText("Notes (optional)"), "Half done");
+    await user.click(screen.getByRole("link", { name: "Back to invoices" }));
+
+    expect(await screen.findByRole("heading", { name: "Leave without saving?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(screen.getByLabelText("Notes (optional)")).toHaveValue("Half done");
+    expect(screen.queryByText("Invoice list page")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Back to invoices" }));
+    await user.click(await screen.findByRole("button", { name: "Leave page" }));
+    expect(await screen.findByText("Invoice list page")).toBeInTheDocument();
+  });
+
+  it("leaves an untouched form without asking (F-23)", async () => {
+    mockAuthenticated("owner");
+    const user = userEvent.setup();
+
+    renderPage("/invoices/new");
+    await user.click(await screen.findByRole("link", { name: "Back to invoices" }));
+
+    expect(await screen.findByText("Invoice list page")).toBeInTheDocument();
+  });
+
+  it("warns the browser before a reload or tab close with unsaved changes (F-23)", async () => {
+    mockAuthenticated("owner");
+    const user = userEvent.setup();
+
+    renderPage("/invoices/new");
+    await user.type(await screen.findByLabelText("Notes (optional)"), "Half done");
+
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
   it("shows a refused currency and due date next to their fields (F-17)", async () => {
     mockAuthenticated("owner");
     vi.spyOn(customersApi, "listCustomers").mockResolvedValue({

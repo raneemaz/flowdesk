@@ -9,7 +9,7 @@
 // whole app and drive it via real clicks and real route changes, the
 // one place a wiring bug between modules (auth -> org context ->
 // sidebar -> a page) would actually show up.
-import { render, screen, waitFor } from "@testing-library/react";
+import { configure, render, screen, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
 
 import * as activityApi from "@/api/activity";
@@ -148,6 +148,15 @@ export function mockAuthenticatedSession(role: MembershipRole) {
 // per file (vitest's default test isolation) is what actually
 // guarantees "/" on every run, rather than wherever a previous test
 // in a shared file last clicked to.
+// Every page here is a code-split chunk loaded on its first visit, and
+// these tests mount the whole app, so finding a page's content can
+// take longer than Testing Library's 1 s default when the machine is
+// busy (e.g. with the backend suite running): ownerTasksJourney failed
+// that way now and then. 5 s still fails fast on a real bug. Vitest
+// isolates each test file, so this applies only to files importing
+// these helpers.
+configure({ asyncUtilTimeout: 5_000 });
+
 export function renderApp() {
   render(<App />);
 }

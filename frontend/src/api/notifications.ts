@@ -52,3 +52,9 @@ export function markAllNotificationsRead(
     csrfToken,
   });
 }
+
+// F-12: how often an open app checks for new notifications (and it also
+// checks when the user comes back to the tab). Without this, "You were
+// assigned a task" only appeared after a reload.
+export const NOTIFICATION_REFRESH_MS = 60_000;
+

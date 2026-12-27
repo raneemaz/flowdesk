@@ -18,6 +18,7 @@ import { formatMoney, previewInvoiceTotals } from "@/features/invoices/calculati
 import { DISCOUNT_TYPE_OPTIONS } from "@/features/invoices/constants";
 import { canEditInvoice } from "@/features/invoices/permissions";
 import { invoiceFormSchema, type InvoiceFormValues } from "@/features/invoices/schemas";
+import { useUnsavedChangesGuard } from "@/lib/useUnsavedChangesGuard";
 
 const EMPTY_LINE_ITEM = { description: "", quantity: "1", unit_price: "0.00", tax_rate: "" };
 
@@ -72,8 +73,10 @@ export function InvoiceFormPage() {
     handleSubmit,
     control,
     watch,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, isDirty },
   } = form;
+  // F-23: don't lose a half-built invoice to a stray click or Back.
+  const unsavedGuard = useUnsavedChangesGuard(isDirty && !isSubmitting);
 
   const { fields, append, remove } = useFieldArray({ control, name: "line_items" });
 
@@ -158,6 +161,7 @@ export function InvoiceFormPage() {
         await queryClient.invalidateQueries({ queryKey: ["invoice", organizationId, invoiceId] });
         await queryClient.invalidateQueries({ queryKey: ["invoice-line-items", organizationId, invoiceId] });
       }
+      unsavedGuard.allowLeave();
       navigate(`/invoices/${invoice.id}`);
     } catch (error) {
       // F-17: a field the server refused is shown next to that field.
@@ -221,7 +225,10 @@ export function InvoiceFormPage() {
                   invalid={Boolean(errors.customer_id)}
                   onChange={(customerId, name) => {
                     setCustomerName(name);
-                    form.setValue("customer_id", customerId, { shouldValidate: Boolean(errors.customer_id) });
+                    form.setValue("customer_id", customerId, {
+                      shouldValidate: Boolean(errors.customer_id),
+                      shouldDirty: true,
+                    });
                   }}
                 />
                 {errors.customer_id && <p className="text-sm text-destructive">{errors.customer_id.message}</p>}
@@ -366,6 +373,7 @@ export function InvoiceFormPage() {
           </div>
         </form>
       </div>
+      {unsavedGuard.dialog}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Suspense, useState } from "react";
 import { Outlet } from "react-router-dom";
 
+import { ConnectionBanner } from "@/components/ConnectionBanner";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
@@ -34,6 +35,7 @@ export function DashboardLayout() {
       <Sidebar open={isMobileNavOpen} onClose={() => setIsMobileNavOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenuClick={() => setIsMobileNavOpen(true)} />
+        <ConnectionBanner />
         {/* `relative` makes <main> the containing block for anything
             absolutely positioned inside a page - e.g. a visually hidden
             (`sr-only`) form label. Without it such an element was placed

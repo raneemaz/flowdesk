@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import * as authApi from "@/api/auth";
-import { ApiError } from "@/api/client";
+import { ApiError, isUnreachableError, onSessionLost } from "@/api/client";
 import { queryClient } from "@/lib/queryClient";
 import type { UserPublic } from "@/types/user";
 
@@ -25,12 +25,18 @@ import type { UserPublic } from "@/types/user";
 // authenticated. Logout always asks the server (see logout below).
 const CSRF_STORAGE_KEY = "flowdesk:csrf_token";
 
-type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+// "unreachable" (F-10): the start-up check couldn't reach the server, so
+// whether there's a session is unknown. It is retried until it answers.
+type AuthStatus = "loading" | "authenticated" | "unauthenticated" | "unreachable";
+
+const RECHECK_UNREACHABLE_MS = 5_000;
 
 interface AuthContextValue {
   user: UserPublic | null;
   status: AuthStatus;
   csrfToken: string | null;
+  /** F-09: true once a signed-in tab found its session gone; cleared by the next login. */
+  sessionEnded: boolean;
   login: (email: string, password: string, turnstileToken?: string) => Promise<void>;
   /** Email-first sign-up: only the address (name and password are chosen when the emailed link is opened). */
   register: (email: string, turnstileToken?: string) => Promise<void>;
@@ -46,37 +52,71 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserPublic | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const statusRef = useRef<AuthStatus>("loading");
+  statusRef.current = status;
+
+  // F-09: the session ended while the app was open (expired, signed out
+  // on another device, or ended by the server). Sign this tab out the
+  // same way logout does; ProtectedRoute then sends the user to the
+  // log-in page, which brings them back here afterwards.
+  useEffect(
+    () =>
+      onSessionLost(() => {
+        if (statusRef.current !== "authenticated") return;
+        statusRef.current = "unauthenticated";
+        sessionStorage.removeItem(CSRF_STORAGE_KEY);
+        queryClient.clear();
+        setCsrfToken(null);
+        setUser(null);
+        setSessionEnded(true);
+        setStatus("unauthenticated");
+      }),
+    [],
+  );
 
   useEffect(() => {
     let isMounted = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    authApi
-      .getCurrentUser()
-      .then(async (currentUser) => {
-        let token = sessionStorage.getItem(CSRF_STORAGE_KEY);
-        if (!token) {
-          try {
-            token = await authApi.getCsrfToken();
-            sessionStorage.setItem(CSRF_STORAGE_KEY, token);
-          } catch (error) {
-            // Still signed in for reading; saving will fail until the
-            // user logs in again in this tab.
-            console.error("Couldn't fetch the CSRF token for this tab.", error);
+    const checkSession = () => {
+      authApi
+        .getCurrentUser()
+        .then(async (currentUser) => {
+          let token = sessionStorage.getItem(CSRF_STORAGE_KEY);
+          if (!token) {
+            try {
+              token = await authApi.getCsrfToken();
+              sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+            } catch (error) {
+              // Still signed in for reading; saving will fail until the
+              // user logs in again in this tab.
+              console.error("Couldn't fetch the CSRF token for this tab.", error);
+            }
           }
-        }
-        if (!isMounted) return;
-        setUser(currentUser);
-        setCsrfToken(token);
-        setStatus("authenticated");
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setUser(null);
-        setStatus("unauthenticated");
-      });
+          if (!isMounted) return;
+          setUser(currentUser);
+          setCsrfToken(token);
+          setStatus("authenticated");
+        })
+        .catch((error) => {
+          if (!isMounted) return;
+          if (isUnreachableError(error)) {
+            // F-10: not the same as having no session - don't send the
+            // user to the log-in page; try again shortly.
+            setStatus("unreachable");
+            retryTimer = setTimeout(checkSession, RECHECK_UNREACHABLE_MS);
+            return;
+          }
+          setUser(null);
+          setStatus("unauthenticated");
+        });
+    };
+    checkSession();
 
     return () => {
       isMounted = false;
+      clearTimeout(retryTimer);
     };
   }, []);
 
@@ -87,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // cache would otherwise be rendered to the new user before their own
     // refetch replaces them. Dropped before the new user is set.
     queryClient.clear();
+    setSessionEnded(false);
     sessionStorage.setItem(CSRF_STORAGE_KEY, result.csrf_token);
     setCsrfToken(result.csrf_token);
     setUser(result.user);
@@ -132,8 +173,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const replaceUser = useCallback((updated: UserPublic) => setUser(updated), []);
 
   const value = useMemo(
-    () => ({ user, status, csrfToken, login, register, logout, replaceUser }),
-    [user, status, csrfToken, login, register, logout, replaceUser],
+    () => ({ user, status, csrfToken, sessionEnded, login, register, logout, replaceUser }),
+    [user, status, csrfToken, sessionEnded, login, register, logout, replaceUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -70,6 +70,48 @@ export function apiUrl(path: string): string {
   return `${API_BASE_URL}${relative}`;
 }
 
+// F-09: the codes the backend uses when a request needs a session and
+// has none (expired, signed out elsewhere, or ended after too many
+// wrong-password attempts). A wrong password at login is
+// INVALID_CREDENTIALS and does not count.
+const SESSION_LOST_CODES = new Set(["UNAUTHENTICATED", "SESSION_ENDED"]);
+const sessionLostListeners = new Set<() => void>();
+
+/** Called whenever a request comes back refused for want of a session. Returns an unsubscribe. */
+export function onSessionLost(listener: () => void): () => void {
+  sessionLostListeners.add(listener);
+  return () => {
+    sessionLostListeners.delete(listener);
+  };
+}
+
+// F-10: whether the server is answering at all. A failed connection or
+// a reply that isn't our JSON (a proxy's 502/504 page, the dev proxy
+// with the backend stopped) means "unreachable" - never "logged out".
+export const UNREACHABLE_MESSAGE = "Can't reach FlowDesk right now. Check your connection and try again in a moment.";
+const UNREACHABLE_CODES = new Set(["NETWORK_ERROR", "SERVER_UNAVAILABLE"]);
+let serverReachable = true;
+const connectionListeners = new Set<(reachable: boolean) => void>();
+
+/** Called with false when the server stops answering and true when it answers again. */
+export function onConnectionChange(listener: (reachable: boolean) => void): () => void {
+  connectionListeners.add(listener);
+  return () => {
+    connectionListeners.delete(listener);
+  };
+}
+
+function setServerReachable(reachable: boolean) {
+  if (reachable === serverReachable) return;
+  serverReachable = reachable;
+  connectionListeners.forEach((listener) => listener(reachable));
+}
+
+/** True for errors that mean the server couldn't be reached (not a refusal). */
+export function isUnreachableError(error: unknown): boolean {
+  return error instanceof ApiError && UNREACHABLE_CODES.has(error.code);
+}
+
 async function request<T>(path: string, options: ApiRequestOptions = {}): Promise<SuccessEnvelope<T>> {
   // FormData (file uploads) sets its own multipart Content-Type with the
   // boundary; everything else is JSON.
@@ -92,14 +134,26 @@ async function request<T>(path: string, options: ApiRequestOptions = {}): Promis
     if ((error as { name?: string } | null)?.name === "TimeoutError") {
       throw new ApiError(0, "TIMEOUT", TIMEOUT_MESSAGE, {});
     }
-    throw error;
+    // fetch rejects (TypeError) only when no reply arrived at all.
+    setServerReachable(false);
+    throw new ApiError(0, "NETWORK_ERROR", UNREACHABLE_MESSAGE, {});
   }
 
   // Every response from this API is JSON (see docs/API.md) - including
-  // errors, so there's no "ok vs. not ok" branch before parsing.
-  const body = (await response.json()) as SuccessEnvelope<T> | ErrorEnvelope;
+  // errors. Anything else came from something in front of it.
+  let body: SuccessEnvelope<T> | ErrorEnvelope;
+  try {
+    body = (await response.json()) as SuccessEnvelope<T> | ErrorEnvelope;
+  } catch {
+    setServerReachable(false);
+    throw new ApiError(response.status, "SERVER_UNAVAILABLE", UNREACHABLE_MESSAGE, {});
+  }
+  setServerReachable(true);
 
   if (!body.success) {
+    if (response.status === 401 && SESSION_LOST_CODES.has(body.error.code)) {
+      sessionLostListeners.forEach((listener) => listener());
+    }
     throw new ApiError(response.status, body.error.code, body.error.message, body.error.details);
   }
 
