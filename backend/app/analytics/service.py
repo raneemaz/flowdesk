@@ -434,65 +434,79 @@ def get_employee_performance(
     history_start, history_end = task_created_start, task_created_end
     today = _today_in_timezone(organization_timezone)
 
+    # F-26: one query per measure for every member at once, instead of
+    # five per member. Same filters as before, grouped by assignee; the
+    # per-member arithmetic and the order of `membership_ids` are kept.
+    if not membership_ids:
+        return []
+    names = dict(
+        db.session.query(Membership.id, User.name)
+        .join(User, User.id == Membership.user_id)
+        .filter(Membership.organization_id == organization_id, Membership.id.in_(membership_ids))
+        .all()
+    )
+    assigned_by_member = dict(
+        db.session.query(Task.assignee_membership_id, func.count(Task.id))
+        .filter(
+            Task.organization_id == organization_id,
+            Task.assignee_membership_id.in_(membership_ids),
+            Task.created_at >= task_created_start,
+            Task.created_at < task_created_end,
+        )
+        .group_by(Task.assignee_membership_id)
+        .all()
+    )
+    completions_by_member: dict[uuid.UUID, list[tuple[datetime, datetime]]] = {}
+    for assignee_id, completed_at, task_created_at in (
+        db.session.query(Task.assignee_membership_id, TaskHistory.created_at, Task.created_at)
+        .join(Task, TaskHistory.task_id == Task.id)
+        .filter(
+            TaskHistory.organization_id == organization_id,
+            TaskHistory.event_type == "status_changed",
+            TaskHistory.new_value == TaskStatus.COMPLETED.value,
+            TaskHistory.created_at >= history_start,
+            TaskHistory.created_at < history_end,
+            Task.assignee_membership_id.in_(membership_ids),
+        )
+        .all()
+    ):
+        completions_by_member.setdefault(assignee_id, []).append((completed_at, task_created_at))
+    overdue_by_member = dict(
+        db.session.query(Task.assignee_membership_id, func.count(Task.id))
+        .filter(
+            Task.organization_id == organization_id,
+            Task.assignee_membership_id.in_(membership_ids),
+            Task.due_date.isnot(None),
+            Task.due_date < today,
+            Task.status.notin_(_TERMINAL_TASK_STATUSES),
+        )
+        .group_by(Task.assignee_membership_id)
+        .all()
+    )
+
     results = []
     for membership_id in membership_ids:
-        membership = db.session.query(Membership).filter_by(id=membership_id, organization_id=organization_id).first()
-        if membership is None:
+        # A membership outside this organization (e.g. a foreign target id)
+        # has no name row here and is skipped, as before.
+        if membership_id not in names:
             continue
-        name = db.session.query(User.name).filter(User.id == membership.user_id).scalar()
-
-        assigned_tasks = (
-            db.session.query(func.count(Task.id))
-            .filter(
-                Task.organization_id == organization_id,
-                Task.assignee_membership_id == membership_id,
-                Task.created_at >= task_created_start,
-                Task.created_at < task_created_end,
-            )
-            .scalar()
-        )
-
-        completion_rows = (
-            db.session.query(TaskHistory.created_at, Task.created_at)
-            .join(Task, TaskHistory.task_id == Task.id)
-            .filter(
-                TaskHistory.organization_id == organization_id,
-                TaskHistory.event_type == "status_changed",
-                TaskHistory.new_value == TaskStatus.COMPLETED.value,
-                TaskHistory.created_at >= history_start,
-                TaskHistory.created_at < history_end,
-                Task.assignee_membership_id == membership_id,
-            )
-            .all()
-        )
+        assigned_tasks = assigned_by_member.get(membership_id, 0)
+        completion_rows = completions_by_member.get(membership_id, [])
         completed_tasks = len(completion_rows)
         if completed_tasks:
             total_hours = sum((completed_at - task_created_at).total_seconds() / 3600 for completed_at, task_created_at in completion_rows)
             avg_completion_time_hours = total_hours / completed_tasks
         else:
             avg_completion_time_hours = None
-
-        overdue_tasks = (
-            db.session.query(func.count(Task.id))
-            .filter(
-                Task.organization_id == organization_id,
-                Task.assignee_membership_id == membership_id,
-                Task.due_date.isnot(None),
-                Task.due_date < today,
-                Task.status.notin_(_TERMINAL_TASK_STATUSES),
-            )
-            .scalar()
-        )
-
         completion_rate = (completed_tasks / assigned_tasks) if assigned_tasks else None
 
         results.append(
             {
                 "membership_id": membership_id,
-                "name": name,
+                "name": names[membership_id],
                 "assigned_tasks": assigned_tasks,
                 "completed_tasks": completed_tasks,
-                "overdue_tasks": overdue_tasks,
+                "overdue_tasks": overdue_by_member.get(membership_id, 0),
                 "completion_rate": completion_rate,
                 "avg_completion_time_hours": avg_completion_time_hours,
             }

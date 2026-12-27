@@ -15,7 +15,6 @@ Every audit release blocker is fixed in code and verified locally. What stands b
 1. Merge and deploy the branch to a staging environment, and run `flask db upgrade` (6 additive migrations).
 2. On staging: a full-database restore drill (F-06), real Sentry delivery with alert rules (F-05), the CI workflow on GitHub (F-19), Celery's redelivery on Linux, and a gunicorn load test.
 3. **D5 (retention and deletion).** The Privacy Policy promises access, copy and deletion, but there's no tooling for any of them. Launching to real customers with that promise unbacked is a legal risk, not a code risk. Either build an operator procedure or soften the promise before launch.
-4. Recommended before growth past about 100 members per organization: fix **F-26** (section 4).
 
 ## 2. Readiness score
 
@@ -29,11 +28,11 @@ The audit's ten categories and weights are unchanged. Scoring: 1 = passed, 0.5 =
 | UX and usability | 10% | 45% | 95% | Audit findings F-08, F-09, F-10, F-12, F-21, F-22 fixed; F-23 half (invoice form only, dialogs not covered) |
 | Data integrity | 10% | 55% | 95% | F-01, F-11, F-13, F-17 fixed; F-16 half (service check without a database constraint; a simultaneous-create race remains) |
 | Error handling and recovery | 5% | 43% | 93% | 6.5 of 7: F-08, F-09, F-10 fixed; F-05 half (real Sentry delivery unverified) |
-| Performance and scalability | 10% | 75% | 83% | 5 of 6: F-25 fixed; new F-26 found; production capacity still untested |
+| Performance and scalability | 10% | 75% | 92% | 5.5 of 6: F-25 and F-26 fixed; production capacity still untested |
 | Accessibility | 5% | 90% | 100% | 5 of 5 tested: F-24 fixed; contrast and screen readers still untested |
 | Compatibility and responsiveness | 5% | 100% | 100% | 5 of 5 tested configurations; Stage 8 layout changes rechecked in Chromium only |
 | Production readiness | 5% | 45% | 80% | 8 of 10: F-18, F-20 and migration downgrade testing fixed; F-05, F-06 and F-19 each half (need accounts, staging or a push) |
-| **Overall** | | **63** | **95 / 100** | |
+| **Overall** | | **63** | **96 / 100** | |
 
 **The score does not override section 1.** It measures what is built and locally proven; the remaining risk sits in the deployment and in D5, which the categories barely weigh.
 
@@ -75,7 +74,7 @@ The audit's probe, re-run against the preview with updated expectations where th
 | customers list | 15 / 31 | 32 / 34 |
 | financial summary | 21 / 36 | 38 / 53 |
 | analytics overview | 44 / 50 | 52 / 63 |
-| **analytics employees** | **32 / 48** | **472 / 529** (F-26) |
+| **analytics employees** | **32 / 48** | **472 / 529** before F-26; **36 / 56** after |
 | analytics finance | 35 / 47 | 51 / 67 |
 | activity | 32 / 51 | 18 / 37 |
 | notifications | 26 / 32 | 21 / 35 |
@@ -90,16 +89,18 @@ The audit's probe, re-run against the preview with updated expectations where th
 
 - **No errors at any level**, and the server recovered immediately, as in the audit.
 - Throughput is 10–20% lower. Likely contributors: Stage 6's per-request ID and structured logging, the currency-grouped summaries (Stage 1), and a dev server on a shared machine (one 2.1 s p99 outlier at 10 clients). This is indicative only; the production figure needs gunicorn on staging.
-- **F-26 is not a code regression.** The function is unchanged; the preview organization grew from 2 to 122 members when I added test employees in Stage 3 to check the 100-record caps. It is a real scaling defect (below).
+- **F-26 is not a code regression.** The function is unchanged; the preview organization grew from 2 to 122 members when I added test employees in Stage 3 to check the 100-record caps. It was a real scaling defect, fixed after the gate (below).
 
 ## 4. New finding
 
 ### F-26: Employee performance analytics runs about five queries per member
 
 - **Type:** Performance. **Sev:** P3 now, P2 past a few hundred members. **Conf:** High (measured, code read).
-- **Evidence:** `get_employee_performance` (`backend/app/analytics/service.py:382`) loops over every active member and runs a membership lookup, a name lookup, an assigned-count query and a completions query for each. About 3.9 ms per member: 472 ms at 122 members; roughly 2 s at 500 (extrapolated).
-- **Fix:** two grouped queries (assigned counts and completion rows `GROUP BY assignee_membership_id`) plus one join for names, then the same per-member arithmetic. No schema change.
-- **Status:** NOT FIXED. Found during the release gate; not fixed without your go-ahead.
+- **Evidence:** `get_employee_performance` (`backend/app/analytics/service.py:382`) loops over every active member and runs five queries for each: membership lookup, name, assigned count, completions and overdue count. About 3.9 ms per member: 472 ms at 122 members; roughly 2 s at 500 (extrapolated).
+- **Fix (after your go-ahead):** five queries in total, whatever the member count: the member ids (unchanged), names in one join, and assigned counts, completion rows and overdue counts each grouped by assignee. The per-member arithmetic, the member order and the skipping of a foreign target id are unchanged. No schema change.
+- **Tests:** `test_analytics_employee_queries.py` (2). A parity test compares the result with a frozen copy of the old implementation across every scope (all members, one target, an inactive target, a foreign target, `OWN`) on data with in-period and out-of-period, overdue, cancelled, unassigned and other-organization tasks. A query-count test went from 24 queries for 4 members and 84 for 16 (old code) to 5 for both. The 177 analytics, export and AI tests that call this function pass.
+- **Live (preview, 122 members, 20,002 tasks):** the old and new implementations give identical results (the preview has no completions in the period, so those fields rely on the unit parity test). The function takes 28 ms instead of 601 ms; the endpoint's p50 went from 472 to 36 ms, p95 from 529 to 56 ms.
+- **Status:** FIXED AND VERIFIED (locally).
 
 ## 5. Status of every finding
 
@@ -131,11 +132,11 @@ The audit's probe, re-run against the preview with updated expectations where th
 | F-23 Unsaved changes | FIXED AND VERIFIED (invoice form only; dialogs not covered) |
 | F-24 Touch targets | FIXED AND VERIFIED (locally, Chromium) |
 | F-25 List indexes | FIXED AND VERIFIED (locally; retention part on D5) |
-| F-26 Employee analytics queries | NOT FIXED (new) |
+| F-26 Employee analytics queries | FIXED AND VERIFIED (locally) |
 | Celery hardening | FIXED BUT NOT FULLY VERIFIED (redelivery sweep needs Linux) |
 | Member deactivation | FIXED AND VERIFIED (locally; no bulk reassign) |
 
-Final suites on `bc7b99a`: backend 1858 passed, 1 skipped; frontend 356 passed; `tsc` clean; production build OK; OpenAPI valid.
+Final suites after the F-26 fix: backend 1860 passed, 1 skipped (Stage 8: 1858 + 2 new); frontend 356 passed; `tsc` clean; production build OK; OpenAPI valid.
 
 ## 6. Deployment order
 

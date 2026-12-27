@@ -231,7 +231,7 @@ Format per finding:
 **F-26: Employee performance analytics runs about five queries per member** (P3; found in Stage 9)
 - **BE:** `analytics/service.py` `get_employee_performance` loops over every active member. Replace with grouped queries (assigned counts and completion rows by assignee, names in one join). No schema change.
 - **Verify:** the same response for a seeded org; query count independent of member count; p50 well under 100 ms at 122 members (now 472 ms).
-- **Status:** NOT FIXED. Awaiting your go-ahead.
+- **Status:** FIXED AND VERIFIED (locally), after Stage 9. Five queries in total instead of five per member; endpoint p50 472 → 36 ms at 122 members. See REMEDIATION-LOG.md.
 
 ## 4. Dependencies
 

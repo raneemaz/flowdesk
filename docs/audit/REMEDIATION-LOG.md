@@ -1026,3 +1026,15 @@ Full write-up: [FINAL-REPORT.md](FINAL-REPORT.md). Evidence in brief:
 - **Rollback finding:** migration `3c9e5b7a1d42` renames `organizations.logo`, so pre-release code can't run on the upgraded schema. The rollback plan therefore rolls back within the branch (not below `50c3bcc`, and not below `4757076` once any payment is voided).
 - **Readiness score:** 95/100 on local evidence (audit 63). **Verdict: READY FOR STAGING**; production waits on the staging checks in FINAL-REPORT.md §1 and on D5.
 - **Cleanup:** the scratch server on port 5003 was stopped. Preview and `demoseed` contain the probe's test objects (scratch schemas only).
+
+## F-26: Employee performance analytics ran five queries per member (fixed after Stage 9)
+
+- **Reproduction:** found by the Stage 9 load test. The endpoint's p50 was 472 ms at 122 members (32 ms in the audit, when the preview org had 2 members). `get_employee_performance` looped over every member and ran five queries each. A new query-count test showed 24 queries for 4 members and 84 for 16.
+- **Fix:** `backend/app/analytics/service.py`. Five queries in total, whatever the member count: the member ids (unchanged), names in one join, and assigned counts, completion rows and overdue counts, each filtered by `assignee_membership_id IN (...)` and grouped by assignee. Same filters as before; the per-member arithmetic, the order of members and the skipping of a target membership from another organization are unchanged. No schema change.
+- **Tests:** `test_analytics_employee_queries.py` (2):
+  - Parity with a frozen copy of the old implementation, for all members, one target, an inactive target, a foreign target and `OWN` scope, on data covering in-period and earlier tasks, completions inside and after the period, overdue open and cancelled tasks, an idle member, an inactive member, unassigned work and another organization's tasks.
+  - Query count: 5 for 4 members and 5 for 16 (the old code failed this test). A first ceiling of 6 counted 3 reloads caused by the test's own `expire_all()`; the test now reads the ids first, and the 5 statements were listed and checked.
+  - The 177 analytics, export, AI snapshot and AI assistant tests that call this function pass.
+- **Live (preview, 122 members, 20,002 tasks, read-only):** the old and new implementations give identical results; 601 ms → 28 ms for the function. Endpoint p50 472 → 36 ms, p95 529 → 56 ms. The preview has no completions in the period, so the completion fields rely on the unit parity test.
+- **Full backend suite:** 1860 passed, 1 skipped.
+- **Status: FIXED AND VERIFIED** (locally). Readiness score updated to 96/100 in FINAL-REPORT.md (performance 5.5 of 6).
