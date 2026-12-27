@@ -2,10 +2,11 @@ import { useState, type FormEvent } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { createRequest, listRequests } from "@/api/customerRequests";
+import { assigneeFromSearch } from "@/features/employees/OpenAssignmentsNotice";
 import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -35,6 +36,10 @@ interface Filters {
   dueDateTo: string;
 }
 
+// The directory lists active members only, so an assignee missing from
+// it has had their access removed. Not "—": that reads as unassigned.
+const REMOVED_MEMBER = "Removed member";
+
 const EMPTY_FILTERS: Filters = {
   status: "",
   priority: "",
@@ -59,8 +64,12 @@ export function RequestListPage() {
   const canSeeCustomers = activeMembership ? canManageCustomers(activeMembership.role) : false;
   const queryClient = useQueryClient();
 
-  const [draftFilters, setDraftFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<Filters>(EMPTY_FILTERS);
+  // A deactivation notice links here with ?assignee= to show one
+  // person's open work.
+  const [searchParams] = useSearchParams();
+  const initialFilters: Filters = { ...EMPTY_FILTERS, assigneeMembershipId: assigneeFromSearch(searchParams) };
+  const [draftFilters, setDraftFilters] = useState<Filters>(initialFilters);
+  const [appliedFilters, setAppliedFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(1);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -287,6 +296,9 @@ export function RequestListPage() {
                 onChange={(event) => setDraftFilters((prev) => ({ ...prev, assigneeMembershipId: event.target.value }))}
               >
                 <option value="">Anyone</option>
+                {draftFilters.assigneeMembershipId && !employeeNameById.has(draftFilters.assigneeMembershipId) && (
+                  <option value={draftFilters.assigneeMembershipId}>{REMOVED_MEMBER}</option>
+                )}
                 {employeesForNames.employees.map((e) => (
                   <option key={e.membership_id} value={e.membership_id}>
                     {e.name}
@@ -358,7 +370,7 @@ export function RequestListPage() {
                     <td className="px-4 py-2">
                       {request.assignee_membership_id
                         ? canManage
-                          ? (employeeNameById.get(request.assignee_membership_id) ?? "—")
+                          ? (employeeNameById.get(request.assignee_membership_id) ?? (employeesForNames ? REMOVED_MEMBER : "—"))
                           : "You"
                         : "—"}
                     </td>

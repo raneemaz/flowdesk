@@ -13,21 +13,13 @@ Owner/Accountant - FR-038's own "(authorized users)", matching
 `INVOICE_PAYMENT_MANAGE`/`FINANCIAL_REPORTS_VIEW`'s existing
 Owner+Accountant-only grant).
 
-**Two named triggers are deliberately NOT wired**, each a structural
-gap rather than a guess:
-- **"invitation received"** - `Notification.recipient_membership_id`
-  is required (FD-048), but an invitee has no `Membership` row at all
-  until they accept - there is no valid recipient to attach this
-  notification to yet. FR-039's own "in-app first; email is a later
-  extension" wording already has a fallback here anyway: FD-016's
-  `create_invitation` already sends a best-effort email.
-- **"deadline approaching/overdue"** - this is a *time-based* trigger,
-  not an *event-based* one (this task's own title), and no scheduled-
-  job infrastructure exists anywhere in this codebase yet - Section 14
-  introduces Celery+Redis only once FD-059 actually needs it, far
-  later in the backlog, and FD-049's own dependency list names no
-  scheduler task. Building one now would be scope creep well beyond
-  "event-based notifications."
+The time-based triggers (deadline approaching, task overdue, invoice
+overdue) are sent by the hourly reminder sweep in
+`app.reminders.service` (F-07), once each via `Notification.dedupe_key`.
+"Invitation received" has no notification row - an invitee has no
+`Membership` in the inviting organization to be the recipient - and is
+shown in-app by the home page's pending-invitations panel
+(`GET /invitations/mine`) instead, beside FD-016's best-effort email.
 
 **"No duplicate delivery"** (this task's own acceptance criterion) is
 satisfied by never creating a notification unless the call site's own

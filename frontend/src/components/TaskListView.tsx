@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { listDepartments } from "@/api/departments";
+import { assigneeFromSearch } from "@/features/employees/OpenAssignmentsNotice";
 import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { listTasks } from "@/api/tasks";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,10 @@ interface Filters {
   dueDateFrom: string;
   dueDateTo: string;
 }
+
+// The directory lists active members only, so an assignee missing from
+// it has had their access removed. Not "—": that reads as unassigned.
+const REMOVED_MEMBER = "Removed member";
 
 const EMPTY_FILTERS: Filters = {
   status: "",
@@ -56,8 +61,12 @@ export function TaskListView({
   const organizationId = activeMembership?.organization.id ?? "";
   const canManage = activeMembership ? canManageTasks(activeMembership.role) : false;
 
-  const [draftFilters, setDraftFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<Filters>(EMPTY_FILTERS);
+  // A deactivation notice links here with ?assignee= to show one
+  // person's open work.
+  const [searchParams] = useSearchParams();
+  const initialFilters: Filters = { ...EMPTY_FILTERS, assigneeMembershipId: !lockedAssigneeId ? assigneeFromSearch(searchParams) : "" };
+  const [draftFilters, setDraftFilters] = useState<Filters>(initialFilters);
+  const [appliedFilters, setAppliedFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(1);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
 
@@ -177,6 +186,9 @@ export function TaskListView({
                 onChange={(event) => setDraftFilters((prev) => ({ ...prev, assigneeMembershipId: event.target.value }))}
               >
                 <option value="">Anyone</option>
+                {draftFilters.assigneeMembershipId && !employeeNameById.has(draftFilters.assigneeMembershipId) && (
+                  <option value={draftFilters.assigneeMembershipId}>{REMOVED_MEMBER}</option>
+                )}
                 {employeesForNames.employees.map((e) => (
                   <option key={e.membership_id} value={e.membership_id}>
                     {e.name}
@@ -247,7 +259,7 @@ export function TaskListView({
                     <td className="px-4 py-2">
                       {task.assignee_membership_id
                         ? canManage
-                          ? (employeeNameById.get(task.assignee_membership_id) ?? "—")
+                          ? (employeeNameById.get(task.assignee_membership_id) ?? (employeesForNames ? REMOVED_MEMBER : "—"))
                           : "You"
                         : "—"}
                     </td>

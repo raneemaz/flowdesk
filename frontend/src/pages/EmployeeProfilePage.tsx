@@ -15,8 +15,10 @@ import { Select } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { EMPLOYEE_STATUS_OPTIONS, ROLE_LABELS } from "@/features/employees/constants";
+import { OpenAssignmentsNotice } from "@/features/employees/OpenAssignmentsNotice";
 import { canChangeEmployeeStatus, canManageEmployeeProfile } from "@/features/employees/permissions";
 import { updateEmployeeProfileSchema, type UpdateEmployeeProfileFormValues } from "@/features/employees/schemas";
+import type { OpenAssignments } from "@/types/employee";
 
 export function EmployeeProfilePage() {
   const { membershipId } = useParams<{ membershipId: string }>();
@@ -27,6 +29,8 @@ export function EmployeeProfilePage() {
   const [isEditing, setIsEditing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  // Open work left with this person after setting them inactive or suspended.
+  const [leftover, setLeftover] = useState<OpenAssignments | null>(null);
 
   const employeeQueryKey = ["employee", organizationId, membershipId];
   const { data: employee, isPending, isError, error } = useQuery({
@@ -79,7 +83,7 @@ export function EmployeeProfilePage() {
     if (!csrfToken || !membershipId) return;
     setFormError(null);
     try {
-      await updateEmployeeProfile(
+      const updated = await updateEmployeeProfile(
         organizationId,
         membershipId,
         {
@@ -93,6 +97,7 @@ export function EmployeeProfilePage() {
       await queryClient.invalidateQueries({ queryKey: employeeQueryKey });
       setIsEditing(false);
       setSuccessMessage("Profile updated.");
+      setLeftover(updated.open_assignments ?? null);
     } catch (submitError) {
       setFormError(submitError instanceof ApiError ? submitError.message : "Something went wrong. Please try again.");
     }
@@ -132,6 +137,9 @@ export function EmployeeProfilePage() {
         </div>
 
         {successMessage && <p className="text-sm text-foreground/70">{successMessage}</p>}
+        {leftover && membershipId && (
+          <OpenAssignmentsNotice name={employee.name} membershipId={membershipId} counts={leftover} />
+        )}
 
         {!isEditing && (
           <div className="flex flex-col gap-3 rounded-md border border-border bg-card p-4 sm:p-6">

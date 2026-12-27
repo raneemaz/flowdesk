@@ -175,4 +175,119 @@ describe("AnalyticsPage", () => {
     await user.type(screen.getByLabelText("To"), "2026-02-10");
     await waitFor(() => expect(overviewSpy).toHaveBeenCalledWith("org-1", { period: "custom", periodStart: "2026-02-01", periodEnd: "2026-02-10" }));
   });
+
+  describe("exports (F-14)", () => {
+    const FINANCE = {
+      total_invoiced: "0",
+      total_collected: "0",
+      outstanding_balance: "0",
+      overdue_invoice_count: 0,
+      period_start: "2026-01-01",
+      period_end: "2026-01-31",
+      monthly_revenue_collected: "0",
+      currency: "USD",
+      currency_totals: [
+        { currency: "USD", total_invoiced: "0", total_collected: "0", outstanding_balance: "0", monthly_revenue_collected: "0" },
+      ],
+      recent_payments: [],
+      revenue_by_day: [],
+      invoice_distribution: {},
+    };
+
+    function exportLinks() {
+      return screen.queryAllByRole("link", { name: /^Export .* as (CSV|PDF)$/ }).map((link) => link.getAttribute("href"));
+    }
+
+    it("gives an Owner CSV and PDF links for every section, for the period on screen", async () => {
+      vi.spyOn(analyticsApi, "getOverviewAnalytics").mockResolvedValue(OVERVIEW);
+      vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
+      vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
+      vi.spyOn(analyticsApi, "getFinancialAnalytics").mockResolvedValue(FINANCE);
+
+      renderPage("owner");
+      await screen.findByText("Overview");
+
+      const base = "/api/v1/organizations/org-1/analytics";
+      expect(exportLinks().sort()).toEqual(
+        ["overview", "departments", "employees", "finance"]
+          .flatMap((section) => ["csv", "pdf"].map((format) => `${base}/${section}/export?period=current_month&format=${format}`))
+          .sort(),
+      );
+      const csv = screen.getByRole("link", { name: "Export financial report as CSV" });
+      expect(csv).toHaveAttribute("download");
+    });
+
+    it("gives a Manager no finance export", async () => {
+      vi.spyOn(analyticsApi, "getOverviewAnalytics").mockResolvedValue({ ...OVERVIEW, money_by_currency: null });
+      vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
+      vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
+
+      renderPage("manager");
+      await screen.findByText("Overview");
+      expect(exportLinks().some((href) => href?.includes("/finance/"))).toBe(false);
+      expect(exportLinks()).toHaveLength(6);
+    });
+
+    it("gives an Employee only the employee performance export", async () => {
+      vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
+
+      renderPage("employee");
+      // The section itself shows before the organization loads; the
+      // links wait for it.
+      await waitFor(() =>
+        expect(exportLinks()).toEqual([
+          "/api/v1/organizations/org-1/analytics/employees/export?period=current_month&format=csv",
+          "/api/v1/organizations/org-1/analytics/employees/export?period=current_month&format=pdf",
+        ]),
+      );
+    });
+
+    it.each(["accountant", "customer_support"] as const)(
+      "neither asks for nor shows employee performance (or its export) to %s, whom the backend refuses",
+      async (role) => {
+        const employeesSpy = vi.spyOn(analyticsApi, "getEmployeeAnalytics");
+        vi.spyOn(analyticsApi, "getFinancialAnalytics").mockResolvedValue(FINANCE);
+
+        renderPage(role);
+        const membershipsSpy = vi.mocked(organizationsApi.listOrganizations);
+        // Wait until the role has loaded: before that nothing role-gated
+        // renders, so a check made earlier would pass for any rule.
+        await waitFor(() => expect(membershipsSpy).toHaveBeenCalled());
+        await expect(
+          waitFor(() => expect(employeesSpy).toHaveBeenCalled(), { timeout: 600 }),
+        ).rejects.toThrow();
+
+        expect(screen.queryByText("Employee performance")).not.toBeInTheDocument();
+        expect(exportLinks().some((href) => href?.includes("/employees/"))).toBe(false);
+        if (role === "accountant") {
+          await waitFor(() => expect(exportLinks()).toHaveLength(2));
+        } else {
+          expect(exportLinks()).toEqual([]);
+        }
+      },
+    );
+
+    it("hides the links until a custom range is complete, then exports that range", async () => {
+      vi.spyOn(analyticsApi, "getOverviewAnalytics").mockResolvedValue(OVERVIEW);
+      vi.spyOn(analyticsApi, "getEmployeeAnalytics").mockResolvedValue([]);
+      vi.spyOn(analyticsApi, "getDepartmentAnalytics").mockResolvedValue([]);
+      vi.spyOn(analyticsApi, "getFinancialAnalytics").mockResolvedValue(FINANCE);
+      const user = userEvent.setup();
+
+      renderPage("owner");
+      await screen.findByText("Overview");
+      await user.selectOptions(screen.getByLabelText("Period"), "custom");
+      expect(exportLinks()).toEqual([]);
+
+      await user.type(screen.getByLabelText("From"), "2026-02-01");
+      expect(exportLinks()).toEqual([]);
+      await user.type(screen.getByLabelText("To"), "2026-02-10");
+
+      await waitFor(() => expect(exportLinks()).toHaveLength(8));
+      expect(screen.getByRole("link", { name: "Export overview as PDF" })).toHaveAttribute(
+        "href",
+        "/api/v1/organizations/org-1/analytics/overview/export?period=custom&period_start=2026-02-01&period_end=2026-02-10&format=pdf",
+      );
+    });
+  });
 });

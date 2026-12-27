@@ -53,7 +53,7 @@ function membership(role: MembershipPublic["role"]): MembershipPublic {
   return { organization: ORG, role, status: "active", joined_at: "now" };
 }
 
-function renderPage() {
+function renderPage(path = "/tasks") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
@@ -61,7 +61,7 @@ function renderPage() {
       { path: "/tasks/:taskId", element: <div>Task detail page</div> },
       { path: "/", element: <div>Home page</div> },
     ],
-    { initialEntries: ["/tasks"] },
+    { initialEntries: [path] },
   );
 
   render(
@@ -180,5 +180,49 @@ describe("TaskListPage", () => {
     renderPage();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found.");
+  });
+
+  describe("one person's open work (?assignee=)", () => {
+    it("filters to the assignee in the URL and labels a removed member, not as unassigned", async () => {
+      mockAuthenticated("owner");
+      const listSpy = vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
+        tasks: [{ ...SAMPLE_TASK, assignee_membership_id: "3f2c8a10-1b2c-4d5e-8f90-a1b2c3d4e5f6" }],
+        meta: { page: 1, per_page: 20, total: 1, total_pages: 1 },
+      });
+      vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+      // The directory lists active members only; this assignee isn't in it.
+      vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({
+        employees: [],
+        meta: { page: 1, per_page: 100, total: 0, total_pages: 0 },
+      });
+
+      renderPage("/tasks?assignee=3f2c8a10-1b2c-4d5e-8f90-a1b2c3d4e5f6");
+
+      await waitFor(() =>
+        expect(listSpy).toHaveBeenCalledWith("org-1", expect.objectContaining({ assigneeMembershipId: "3f2c8a10-1b2c-4d5e-8f90-a1b2c3d4e5f6" })),
+      );
+      const filter = await screen.findByLabelText("Assignee");
+      expect(filter).toHaveValue("3f2c8a10-1b2c-4d5e-8f90-a1b2c3d4e5f6");
+      expect(screen.getByRole("option", { name: "Removed member" })).toBeInTheDocument();
+      expect(await screen.findByRole("cell", { name: "Removed member" })).toBeInTheDocument();
+    });
+
+    it("ignores an assignee that isn't an id", async () => {
+      mockAuthenticated("owner");
+      const listSpy = vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
+        tasks: [],
+        meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
+      });
+      vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+      vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({
+        employees: [],
+        meta: { page: 1, per_page: 100, total: 0, total_pages: 0 },
+      });
+
+      renderPage("/tasks?assignee=not-an-id");
+
+      await waitFor(() => expect(listSpy).toHaveBeenCalled());
+      expect(listSpy.mock.calls[0][1]).toEqual(expect.objectContaining({ assigneeMembershipId: undefined }));
+    });
   });
 });

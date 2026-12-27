@@ -6,7 +6,13 @@ from app.authz.decorators import require_permission
 from app.authz.permissions import Permission, PermissionScope
 from app.authz.service import can_change_employee_status, can_manage_employee_profile
 from app.employees.schemas import ListEmployeesQuery, UpdateEmployeeProfileRequest
-from app.employees.service import get_employee, get_target_membership_or_404, list_employees, update_employee_profile
+from app.employees.service import (
+    get_employee,
+    get_target_membership_or_404,
+    list_employees,
+    open_assignment_counts,
+    update_employee_profile,
+)
 from app.errors import APIError, validation_error_details
 from app.extensions import db
 from app.models import EmployeeProfile, EmployeeStatus
@@ -114,5 +120,8 @@ def patch_employee_profile(organization_id, membership_id):
         actor_membership_id=g.current_membership.id,
     )
 
-    body = {"success": True, "message": "Employee profile updated", "data": profile.to_public_dict()}
+    data_out = profile.to_public_dict()
+    if profile.status != EmployeeStatus.ACTIVE:
+        data_out["open_assignments"] = open_assignment_counts(organization_id, membership_id)
+    body = {"success": True, "message": "Employee profile updated", "data": data_out}
     return jsonify(body), 200

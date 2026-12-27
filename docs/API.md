@@ -2441,6 +2441,13 @@ access - every request the member makes in this organization then gets
 The organization must always keep at least one active Owner (`409
 LAST_OWNER`). Logs `member_role_changed` (`{from, to}`) /
 `member_access_removed` / `member_access_restored`.
+When the member's resulting status isn't `active`, `data` also carries
+`open_assignments: {open_tasks, open_requests}`: tasks not completed or
+cancelled, and requests not resolved or closed, still assigned to them.
+Nothing is reassigned automatically (FD-023 keeps historical ownership);
+the counts let whoever removed access reassign the work. The same field
+comes back from `PATCH …/employees/{membership_id}` when the profile's
+resulting status is `inactive` or `suspended`.
 
 **`PATCH /auth/me`** - session + CSRF. Body `{"name": "..."}` only;
 email is the login identity and isn't changeable here (no

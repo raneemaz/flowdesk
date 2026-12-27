@@ -1,4 +1,5 @@
 import { apiFetch } from "@/api/client";
+import type { OpenAssignments } from "@/types/employee";
 import type { MembershipRole, MembershipStatus, OrganizationPublic } from "@/types/organization";
 import type { UserPublic } from "@/types/user";
 
@@ -49,6 +50,8 @@ export interface MemberPublic {
   role: MembershipRole;
   status: MembershipStatus;
   joined_at: string;
+  /** Only in an update's response, when the member is no longer active. */
+  open_assignments?: OpenAssignments;
 }
 
 export function listMembers(organizationId: string): Promise<MemberPublic[]> {

@@ -5,7 +5,13 @@ import { useQuery } from "@tanstack/react-query";
 import { getDepartmentAnalytics, getEmployeeAnalytics, getFinancialAnalytics, getOverviewAnalytics } from "@/api/analytics";
 import { DepartmentComparisonChart, InvoiceDistributionChart, RevenueByDayChart } from "@/features/analytics/charts";
 import { PeriodSelector, type PeriodValue } from "@/features/analytics/PeriodSelector";
-import { canViewDepartmentAnalytics, canViewFinancialAnalytics, canViewOverviewAnalytics } from "@/features/analytics/permissions";
+import {
+  canViewDepartmentAnalytics,
+  canViewEmployeeAnalytics,
+  canViewFinancialAnalytics,
+  canViewOverviewAnalytics,
+} from "@/features/analytics/permissions";
+import { ExportLinks } from "@/features/analytics/ExportLinks";
 import { Loading, QueryError, Section, StatCard } from "@/features/analytics/widgets";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import type { PeriodFilter } from "@/api/analytics";
@@ -53,6 +59,7 @@ export function AnalyticsPage() {
 
   const canSeeOverview = role ? canViewOverviewAnalytics(role) : false;
   const canSeeDepartments = role ? canViewDepartmentAnalytics(role) : false;
+  const canSeeEmployees = role ? canViewEmployeeAnalytics(role) : false;
   const canSeeFinance = role ? canViewFinancialAnalytics(role) : false;
 
   const overviewQuery = useQuery({
@@ -64,7 +71,7 @@ export function AnalyticsPage() {
   const employeesQuery = useQuery({
     queryKey: ["analytics-employees", organizationId, filter],
     queryFn: () => getEmployeeAnalytics(organizationId, filter!),
-    enabled: Boolean(organizationId) && filter !== null,
+    enabled: Boolean(organizationId) && canSeeEmployees && filter !== null,
   });
 
   const departmentsQuery = useQuery({
@@ -90,7 +97,10 @@ export function AnalyticsPage() {
       {filter === null && <p className="text-sm text-foreground/70">Choose a start and end date for the custom range.</p>}
 
       {canSeeOverview && (
-        <Section title="Overview">
+        <Section
+          title="Overview"
+          actions={<ExportLinks organizationId={organizationId} section="overview" filter={filter} label="overview" />}
+        >
           {filter !== null && overviewQuery.isPending && <Loading />}
           {overviewQuery.isError && <QueryError error={overviewQuery.error} />}
           {overviewQuery.data && (
@@ -119,55 +129,66 @@ export function AnalyticsPage() {
       )}
 
       {canSeeDepartments && (
-        <Section title="Departments">
+        <Section
+          title="Departments"
+          actions={<ExportLinks organizationId={organizationId} section="departments" filter={filter} label="department analytics" />}
+        >
           {filter !== null && departmentsQuery.isPending && <Loading />}
           {departmentsQuery.isError && <QueryError error={departmentsQuery.error} />}
           {departmentsQuery.data && <DepartmentComparisonChart departments={departmentsQuery.data} />}
         </Section>
       )}
 
-      <Section title="Employee performance">
-        {filter !== null && employeesQuery.isPending && <Loading />}
-        {employeesQuery.isError && <QueryError error={employeesQuery.error} />}
-        {employeesQuery.data && employeesQuery.data.length === 0 && (
-          <p className="text-sm text-foreground/70">No employee data for this period.</p>
-        )}
-        {employeesQuery.data && employeesQuery.data.length > 0 && (
-          <div className="relative overflow-x-auto rounded-md border border-border">
-            <table className="w-full text-left text-sm [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
-              <thead className="bg-card">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Name</th>
-                  <th className="px-4 py-2 font-medium">Assigned</th>
-                  <th className="px-4 py-2 font-medium">Completed</th>
-                  <th className="px-4 py-2 font-medium">Overdue</th>
-                  <th className="px-4 py-2 font-medium">Completion rate</th>
-                  <th className="px-4 py-2 font-medium">Avg. completion time</th>
-                </tr>
-              </thead>
-              <tbody>
-                {employeesQuery.data.map((row) => (
-                  <tr key={row.membership_id} className="border-t border-border">
-                    <td className="px-4 py-2">{row.name}</td>
-                    <td className="px-4 py-2">{row.assigned_tasks}</td>
-                    <td className="px-4 py-2">{row.completed_tasks}</td>
-                    <td className="px-4 py-2">{row.overdue_tasks}</td>
-                    <td className="px-4 py-2">
-                      {row.completion_rate === null ? "—" : `${Math.round(row.completion_rate * 100)}%`}
-                    </td>
-                    <td className="px-4 py-2">
-                      {row.avg_completion_time_hours === null ? "—" : `${row.avg_completion_time_hours.toFixed(1)}h`}
-                    </td>
+      {canSeeEmployees && (
+        <Section
+          title="Employee performance"
+          actions={<ExportLinks organizationId={organizationId} section="employees" filter={filter} label="employee performance" />}
+        >
+          {filter !== null && employeesQuery.isPending && <Loading />}
+          {employeesQuery.isError && <QueryError error={employeesQuery.error} />}
+          {employeesQuery.data && employeesQuery.data.length === 0 && (
+            <p className="text-sm text-foreground/70">No employee data for this period.</p>
+          )}
+          {employeesQuery.data && employeesQuery.data.length > 0 && (
+            <div className="relative overflow-x-auto rounded-md border border-border">
+              <table className="w-full text-left text-sm [&_td]:whitespace-nowrap [&_th]:whitespace-nowrap">
+                <thead className="bg-card">
+                  <tr>
+                    <th className="px-4 py-2 font-medium">Name</th>
+                    <th className="px-4 py-2 font-medium">Assigned</th>
+                    <th className="px-4 py-2 font-medium">Completed</th>
+                    <th className="px-4 py-2 font-medium">Overdue</th>
+                    <th className="px-4 py-2 font-medium">Completion rate</th>
+                    <th className="px-4 py-2 font-medium">Avg. completion time</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Section>
+                </thead>
+                <tbody>
+                  {employeesQuery.data.map((row) => (
+                    <tr key={row.membership_id} className="border-t border-border">
+                      <td className="px-4 py-2">{row.name}</td>
+                      <td className="px-4 py-2">{row.assigned_tasks}</td>
+                      <td className="px-4 py-2">{row.completed_tasks}</td>
+                      <td className="px-4 py-2">{row.overdue_tasks}</td>
+                      <td className="px-4 py-2">
+                        {row.completion_rate === null ? "—" : `${Math.round(row.completion_rate * 100)}%`}
+                      </td>
+                      <td className="px-4 py-2">
+                        {row.avg_completion_time_hours === null ? "—" : `${row.avg_completion_time_hours.toFixed(1)}h`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
+      )}
 
       {canSeeFinance && (
-        <Section title="Finance">
+        <Section
+          title="Finance"
+          actions={<ExportLinks organizationId={organizationId} section="finance" filter={filter} label="financial report" />}
+        >
           {filter !== null && financeQuery.isPending && <Loading />}
           {financeQuery.isError && <QueryError error={financeQuery.error} />}
           {financeQuery.data && (

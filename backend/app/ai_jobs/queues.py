@@ -11,11 +11,16 @@ AI_SCHEDULED_QUEUE = "ai_scheduled"
 RUN_AI_JOB_TASK = "run_ai_job"
 WEEKLY_SWEEP_TASK = "generate_weekly_reports_task"
 WEEKLY_ORGANIZATION_TASK = "generate_weekly_report_for_organization"
+# F-07: hourly reminder sweep (not AI work). It goes to the scheduled
+# queue, which the documented worker already consumes, so deploying it
+# needs no new worker or queue.
+REMINDER_SWEEP_TASK = "send_daily_reminders"
 
 AI_TASK_ROUTES = {
     RUN_AI_JOB_TASK: {"queue": AI_INTERACTIVE_QUEUE},
     WEEKLY_SWEEP_TASK: {"queue": AI_SCHEDULED_QUEUE},
     WEEKLY_ORGANIZATION_TASK: {"queue": AI_SCHEDULED_QUEUE},
+    REMINDER_SWEEP_TASK: {"queue": AI_SCHEDULED_QUEUE},
 }
 
 # --- worker time limits and delivery guarantees ------------------------
@@ -23,6 +28,9 @@ AI_TASK_ROUTES = {
 # imported), so tests can check them.
 
 SWEEP_TIME_LIMITS = (120.0, 150.0)
+# The reminder sweep does database work only, for every organization in
+# one task.
+REMINDER_TIME_LIMITS = (300.0, 360.0)
 
 
 def ai_job_time_limits(config) -> tuple[float, float]:
@@ -38,15 +46,21 @@ def scheduled_report_time_limits(config) -> tuple[float, float]:
 
 
 def longest_task_seconds(config) -> float:
-    return max(ai_job_time_limits(config)[1], scheduled_report_time_limits(config)[1], SWEEP_TIME_LIMITS[1])
+    return max(
+        ai_job_time_limits(config)[1],
+        scheduled_report_time_limits(config)[1],
+        SWEEP_TIME_LIMITS[1],
+        REMINDER_TIME_LIMITS[1],
+    )
 
 
 def worker_reliability_settings(config) -> dict:
     """Celery settings that keep a job from being lost when a worker dies
     mid-task (audit Phase 18). Safe because every task here is
     idempotent: run_ai_job runs only a queued job and claims it in Redis
-    first, and the weekly report holds a per-organization, per-week lock
-    and refuses a second report for the same week.
+    first, the weekly report holds a per-organization, per-week lock
+    and refuses a second report for the same week, and a reminder is
+    inserted at most once per recipient and key (F-07).
 
     - acks_late: the message is acknowledged after the task finishes, so
       a crash hands it back to the queue instead of losing it.

@@ -392,6 +392,13 @@ def _refresh_overdue_invoices(organization_id: uuid.UUID, organization_timezone:
     db.session.commit()
 
 
+def refresh_overdue_invoices(organization_id: uuid.UUID, organization_timezone: str, *, now: datetime | None = None) -> None:
+    """The same overdue transition every invoice read applies, for the
+    daily reminder job (F-07), which must see current statuses without
+    a read having happened first."""
+    _refresh_overdue_invoices(organization_id, organization_timezone, now=now)
+
+
 def get_invoice_or_404(organization_id: uuid.UUID, invoice_id: uuid.UUID, *, for_update: bool = False) -> Invoice:
     """`for_update=True` (FD-043) issues `SELECT ... FOR UPDATE`,
     locking the row for the rest of the caller's transaction - used by

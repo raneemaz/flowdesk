@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { ROLE_LABELS } from "@/features/employees/constants";
+import { OpenAssignmentsNotice } from "@/features/employees/OpenAssignmentsNotice";
 import { canAssignMemberRole, invitableRoles } from "@/features/employees/permissions";
 import { InviteEmployeeDialog } from "@/features/invitations/InviteEmployeeDialog";
+import type { OpenAssignments } from "@/types/employee";
 import type { MembershipRole } from "@/types/organization";
 
 // Owner/Manager only (the page doesn't render this section for anyone
@@ -22,6 +24,8 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
   const queryClient = useQueryClient();
   const [rowError, setRowError] = useState<{ membershipId: string; message: string } | null>(null);
   const [removing, setRemoving] = useState<MemberPublic | null>(null);
+  // Open work left with the member whose access was just removed.
+  const [leftover, setLeftover] = useState<{ name: string; membershipId: string; counts: OpenAssignments } | null>(null);
 
   const queryKey = ["members", organizationId];
   const { data: members, isPending, isError } = useQuery({
@@ -52,7 +56,10 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
     mutationFn: (member: MemberPublic) =>
       updateMember(organizationId, member.membership_id, { status: "active" }, csrfToken ?? ""),
     onMutate: () => setRowError(null),
-    onSuccess: () => refresh(),
+    onSuccess: (_updated, member) => {
+      setLeftover((current) => (current?.membershipId === member.membership_id ? null : current));
+      return refresh();
+    },
     onError: (error, member) =>
       setRowError({
         membershipId: member.membership_id,
@@ -71,6 +78,15 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
         </div>
         <InviteEmployeeDialog organizationId={organizationId} viewerRole={viewerRole} />
       </div>
+
+      {leftover && (
+        <OpenAssignmentsNotice
+          name={leftover.name}
+          membershipId={leftover.membershipId}
+          counts={leftover.counts}
+          onDismiss={() => setLeftover(null)}
+        />
+      )}
 
       {isPending && <p className="text-sm text-muted-foreground">Loading members…</p>}
       {isError && (
@@ -174,7 +190,12 @@ export function MembersSettings({ organizationId, viewerRole }: { organizationId
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await updateMember(organizationId, removing.membership_id, { status: "inactive" }, csrfToken ?? "");
+            const updated = await updateMember(organizationId, removing.membership_id, { status: "inactive" }, csrfToken ?? "");
+            setLeftover(
+              updated.open_assignments
+                ? { name: removing.name, membershipId: removing.membership_id, counts: updated.open_assignments }
+                : null,
+            );
           } catch (error) {
             throw new Error(error instanceof ApiError ? error.message : "Could not remove access.");
           }

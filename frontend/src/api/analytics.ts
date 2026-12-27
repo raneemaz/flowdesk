@@ -64,3 +64,21 @@ export function getFinancialAnalytics(organizationId: string, filter: PeriodFilt
     `/organizations/${organizationId}/analytics/finance?${periodParams(filter).toString()}`,
   );
 }
+
+// F-14 (FR-035). The CSV/PDF exports are plain GETs, so the caller
+// renders a link: the browser sends the session cookie itself, like the
+// invoice PDF link. Same period parameters as the JSON endpoints.
+export type AnalyticsExportSection = "overview" | "employees" | "departments" | "finance";
+export type AnalyticsExportFormat = "csv" | "pdf";
+
+export function analyticsExportUrl(
+  organizationId: string,
+  section: AnalyticsExportSection,
+  filter: PeriodFilter,
+  format: AnalyticsExportFormat,
+): string {
+  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "/api/v1";
+  const params = periodParams(filter);
+  params.set("format", format);
+  return `${base}/organizations/${organizationId}/analytics/${section}/export?${params.toString()}`;
+}
