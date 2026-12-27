@@ -17,3 +17,57 @@ AI_TASK_ROUTES = {
     WEEKLY_SWEEP_TASK: {"queue": AI_SCHEDULED_QUEUE},
     WEEKLY_ORGANIZATION_TASK: {"queue": AI_SCHEDULED_QUEUE},
 }
+
+# --- worker time limits and delivery guarantees ------------------------
+# Kept here, not in app.celery_app (which builds its own Flask app when
+# imported), so tests can check them.
+
+SWEEP_TIME_LIMITS = (120.0, 150.0)
+
+
+def ai_job_time_limits(config) -> tuple[float, float]:
+    """(soft, hard) for run_ai_job: the job enforces
+    AI_JOB_DEADLINE_SECONDS itself; these are the backstop."""
+    deadline = float(config["AI_JOB_DEADLINE_SECONDS"])
+    return deadline + 10, deadline + 20
+
+
+def scheduled_report_time_limits(config) -> tuple[float, float]:
+    deadline = float(config["AI_SCHEDULED_REPORT_DEADLINE_SECONDS"])
+    return deadline + 15, deadline + 30
+
+
+def longest_task_seconds(config) -> float:
+    return max(ai_job_time_limits(config)[1], scheduled_report_time_limits(config)[1], SWEEP_TIME_LIMITS[1])
+
+
+def worker_reliability_settings(config) -> dict:
+    """Celery settings that keep a job from being lost when a worker dies
+    mid-task (audit Phase 18). Safe because every task here is
+    idempotent: run_ai_job runs only a queued job and claims it in Redis
+    first, and the weekly report holds a per-organization, per-week lock
+    and refuses a second report for the same week.
+
+    - acks_late: the message is acknowledged after the task finishes, so
+      a crash hands it back to the queue instead of losing it.
+    - reject_on_worker_lost: the same when the child process is killed
+      (out of memory, hard time limit).
+    - prefetch 1: a worker holds one waiting job at a time, so a slow job
+      can't strand others behind it.
+    - visibility_timeout: how long Redis waits before handing an
+      unacknowledged job to another worker. It must exceed the longest
+      task, or a job still running would be started a second time.
+    """
+    visibility = float(config["CELERY_VISIBILITY_TIMEOUT_SECONDS"])
+    longest = longest_task_seconds(config)
+    if visibility <= longest:
+        raise RuntimeError(
+            f"CELERY_VISIBILITY_TIMEOUT_SECONDS ({visibility:g}) must be longer than the longest task "
+            f"({longest:g} s), or running jobs would be delivered twice."
+        )
+    return {
+        "task_acks_late": True,
+        "task_reject_on_worker_lost": True,
+        "worker_prefetch_multiplier": 1,
+        "broker_transport_options": {"visibility_timeout": visibility},
+    }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # FD-065. Manual backup of the production database via pg_dump, for use
 # alongside (or instead of, on a plan with none) a managed provider's
-# own automated backups - see backend/README.md's Deployment section
-# for when this is actually needed and how often to run it.
+# own automated backups - see docs/OPERATIONS.md, section 5, for when
+# to use it, how to restore, and the restore drill.
 #
 # Usage: DATABASE_URL=postgresql://... ./scripts/backup_db.sh
 # Produces: backups/flowdesk-YYYY-MM-DDTHH-MM-SSZ.sql.gz

@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { isRouteErrorResponse, Link, useRouteError } from "react-router-dom";
 
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
+import { reportError } from "@/lib/errorTracking";
 
 // F-08: what an unknown URL or a page that crashed shows, in place of
 // React Router's developer screen. Both work logged in or out: "/"
@@ -35,11 +36,18 @@ export function NotFoundPage() {
 
 export function RouteErrorPage() {
   const error = useRouteError();
-  if (isRouteErrorResponse(error) && error.status === 404) return <NotFoundPage />;
+  const isNotFound = isRouteErrorResponse(error) && error.status === 404;
 
-  // Keep the details in the console for whoever is debugging; the page
-  // itself shows no stack or message. (Error tracking is F-05.)
-  console.error(error);
+  // The details go to the console and, when error tracking is on, to
+  // Sentry (F-05); the page itself shows no stack or message. Errors a
+  // route catches never reach the SDK's own global handler.
+  useEffect(() => {
+    if (isNotFound) return;
+    console.error(error);
+    reportError(error);
+  }, [error, isNotFound]);
+
+  if (isNotFound) return <NotFoundPage />;
   return (
     <StatusLayout title="Something went wrong">
       <p className="mb-6 text-sm leading-6 text-foreground/80">

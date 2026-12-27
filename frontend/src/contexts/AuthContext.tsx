@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import * as authApi from "@/api/auth";
 import { ApiError, isUnreachableError, onSessionLost } from "@/api/client";
+import { setErrorTrackingUser } from "@/lib/errorTracking";
 import { queryClient } from "@/lib/queryClient";
 import type { UserPublic } from "@/types/user";
 
@@ -171,6 +172,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const replaceUser = useCallback((updated: UserPublic) => setUser(updated), []);
+
+  // Error reports name the signed-in user by ID only (F-05).
+  useEffect(() => setErrorTrackingUser(user?.id ?? null), [user]);
 
   const value = useMemo(
     () => ({ user, status, csrfToken, sessionEnded, login, register, logout, replaceUser }),

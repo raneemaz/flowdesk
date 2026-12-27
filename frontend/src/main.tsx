@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import { App } from "@/App";
+import { initErrorTracking } from "@/lib/errorTracking";
 // Self-hosted (same origin, cached with the app's own assets) instead of
 // the Google Fonts stylesheet, which blocked first paint on a third-party
 // request. One variable file covers weights 400-700; the browser only
@@ -19,6 +20,10 @@ if (analyticsToken) {
   beacon.dataset.cfBeacon = JSON.stringify({ token: analyticsToken });
   document.body.appendChild(beacon);
 }
+
+// Error reporting (F-05): only when VITE_SENTRY_DSN is set; loads the
+// SDK in the background without delaying the first render.
+void initErrorTracking();
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

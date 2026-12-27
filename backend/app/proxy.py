@@ -27,7 +27,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from app.config import API_PREFIX
 
 _MIN_PRODUCTION_SECRET_LENGTH = 32
-_EXEMPT_PATHS = frozenset({f"{API_PREFIX}/health"})
+# Platform health probes call the origin directly (F-18: readiness too).
+_EXEMPT_PATHS = frozenset({f"{API_PREFIX}/health", f"{API_PREFIX}/health/ready"})
 
 _REFUSED_BODY = json.dumps(
     {

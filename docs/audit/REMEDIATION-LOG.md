@@ -419,7 +419,7 @@ Failing tests written first:
 
 **Status: FIXED AND VERIFIED** (locally).
 
-## Stage 3 result (2026-12-28)
+## Stage 3 result (2026-12-27)
 
 | Check | After Stage 2 | After Stage 3 |
 | --- | --- | --- |
@@ -438,7 +438,7 @@ Failing tests written first:
 | --- | --- |
 | F-02 100-record caps (pickers, names, calendar, own membership, comments and history) | FIXED AND VERIFIED |
 
-All verification is local. Stage 3 was committed to `security/apply-patches` as `a5e7ff6` on 2026-12-28, with the owner's approval.
+All verification is local. Stage 3 was committed to `security/apply-patches` as `a5e7ff6` on 2026-12-27, with the owner's approval.
 
 ### F-04: the customer-request workflow was a one-way line (Stage 4)
 
@@ -500,7 +500,7 @@ In total, **15 new tests failed** before the fix. The frontend mirrored the same
 
 **Status: FIXED AND VERIFIED** (locally).
 
-## Stage 4 result (2026-12-28)
+## Stage 4 result (2026-12-27)
 
 | Check | After Stage 3 | After Stage 4 |
 | --- | --- | --- |
@@ -516,7 +516,7 @@ In total, **15 new tests failed** before the fix. The frontend mirrored the same
 | --- | --- |
 | F-04 linear request workflow (D3) | FIXED AND VERIFIED |
 
-All verification is local. Stage 4 was committed to `security/apply-patches` as `dc771aa` on 2026-12-28, with the owner's approval.
+All verification is local. Stage 4 was committed to `security/apply-patches` as `dc771aa` on 2026-12-27, with the owner's approval.
 
 ## Stage 5: frontend resilience (F-08, F-09, F-10, F-12, F-23) and the two flaky tests
 
@@ -605,7 +605,7 @@ Each finding was reproduced against the current code with a failing test first, 
   - `integration/testHelpers.tsx` now sets `asyncUtilTimeout` to 5 s. It applies only to the integration files, because Vitest isolates each file.
   - The flake can't be reproduced on demand. Evidence: the full frontend suite passed **twice in a row while the full backend suite was running**, the condition under which it used to fail.
 
-## Stage 5 result (2026-12-28)
+## Stage 5 result (2026-12-27)
 
 | Check | After Stage 4 | After Stage 5 |
 | --- | --- | --- |
@@ -625,5 +625,147 @@ Each finding was reproduced against the current code with a failing test first, 
 | Flaky backend email-link test | FIXED (test assumption) |
 | Flaky `ownerTasksJourney` | MITIGATED (not reproducible on demand; passed twice under load) |
 
-All verification is local. Nothing in Stage 5 is committed yet.
+All verification is local. Stage 5 was committed to `security/apply-patches` as `b8d9dcb` on 2026-12-27, with the owner's approval.
 
+
+## Stage 6: operations (F-05, F-18, Celery hardening, F-06, F-19)
+
+Production verification isn't possible from here: there's no staging environment, Sentry project, or GitHub Actions run. Each entry says what was shown locally and what still needs a real environment.
+
+### F-05: no error tracking, request IDs or structured logs
+
+- **Reproduction:** no response carried a request ID, log lines had no correlation field, and no error tracker was wired. The new tests failed before the change.
+- **Root cause:** observability was never built. The 500 handler logged with Flask's default format and nothing else.
+- **Fix (backend, `app/observability.py`, new):**
+  - **Request IDs:** each request takes the caller's `X-Request-ID` if it's a safe token (letters, digits, `._:-`, at most 128 characters), otherwise a new random one. It's echoed in the response (exposed to the frontend through CORS), added to every log record, and passed to Celery in the message headers. The worker binds it for the job's log lines; Beat jobs use `task-<id>`.
+  - **Logs:** `LOG_FORMAT=json` writes one JSON object per line with `request_id`. It's the default in production; elsewhere the text format gains `[request_id]`. Empty values copied from `.env.example` fall back to the defaults.
+  - **Access log:** the Dockerfile's gunicorn command writes `method path status bytes ms request_id`, with no query string (tokens can travel there) and no client address.
+  - **Sentry** (`sentry-sdk==3.1.0`): only when `SENTRY_DSN` is set; the test config forces it off.
+    - Collection: no user details, cookies, bodies, query strings or local variables, and request headers limited to user agent, content type and request ID.
+    - `before_send` also drops anything personal that gets through, masks email addresses in messages, exceptions and breadcrumbs, and adds the request, user and organization IDs.
+  - The invitation-failure log line now names the invitation ID instead of the email address.
+- **Two problems the tests caught before they shipped:**
+  1. **Errors would never have been reported.** Sentry SDK 3.x turns no log lines into events by default, and the app's 500 handler logs the error and returns the JSON envelope instead of re-raising, so Flask's hook never fires. The SDK is now configured to report error-level log lines.
+  2. **Sentry would have leaked session credentials.** Its auto-enabled Redis integration recorded Redis keys in breadcrumbs, and the session key contains the session cookie, which is a login credential. Auto-enabled integrations are now off (only Flask, logging and Celery are listed), and any Redis breadcrumb is dropped as a backstop.
+- **A third problem, found by the first full-suite run:** after `tests/test_migrations.py` ran, three observability tests failed, but each passed on its own.
+  - Cause: `migrations/env.py` called `logging.config.fileConfig()` with its default `disable_existing_loggers=True`, which switches off every logger that already exists, the app's own included. Any process that runs migrations in-process (the test suite, a `flask shell`) would then have silently dropped the app's error log lines, and with them the Sentry reports.
+  - Fix: `disable_existing_loggers=False`.
+  - Proof: `test_config.py`, `test_migrations.py` and `test_observability.py` run together gave 3 failed with the old line and 46 passed with the new one.
+- **Unrelated test fix in the same run:** `test_sign_up_takes_only_the_email_and_creates_no_account` expected exactly one pending registration, but the e2e run had left rows in the shared test schema. The fixture now clears them before the test as well as after.
+- **Fix (frontend, `src/lib/errorTracking.ts`, new):**
+  - `@sentry/react@11.29.0`, only when `VITE_SENTRY_DSN` is set. It's loaded as a separate chunk; the main bundle doesn't contain it.
+  - SDK v11 `dataCollection`: no user details, cookies, bodies or query strings, and only the user-agent header.
+  - `beforeSend` and `beforeBreadcrumb` strip query strings and fragments from every URL (reset, invitation and verification links carry tokens there), drop all headers but the user agent, keep only the user ID, and mask email addresses.
+  - The route error page reports caught errors, which the SDK never sees by itself. The auth and organization contexts set the user and organization IDs.
+  - The build's Content-Security-Policy adds the DSN's ingest origin to `connect-src`, or the browser would block the reports.
+- **Tests:**
+  - `tests/test_observability.py` (23).
+    - Request IDs: new, kept, unsafe ones replaced, on 404s and 500s, on log records, not leaking between requests.
+    - Celery: the sender's ID is used, `task-<id>` without one, and queuing an AI job sends the ID.
+    - Logs: JSON format, the production default, empty settings, one handler only.
+    - Sentry: off without a DSN, and off in tests even with one in the environment.
+    - Error report: a real Sentry client sends a 500 through a capturing transport. The test asserts the report carries the request, user and organization IDs and none of: session cookie, query token, body password, CSRF header, three email addresses, local variables.
+  - `src/lib/errorTracking.test.ts` (3): off without a DSN; the init options; a report with tokens in the URL, referrer, navigation, fetch and console breadcrumbs comes out clean.
+- **Live (preview backend on :5001):**
+  - `/health` returned a new 32-character ID each time; `X-Request-ID: preview-check-42` was echoed on a 401.
+  - The dev log now prints `[request_id]`. Werkzeug's own access lines show `-` because they're written after the request ends; in production gunicorn's access line carries the ID instead.
+  - The gunicorn format string couldn't be run on Windows (gunicorn needs `fcntl`). Its atoms (`m U s b M {header}o`) were checked against gunicorn 23's `glogging.py`.
+- **Celery, live:** a job sent with a `request_id` message header logged `request_id=crash-test-late` in the worker, also on its redelivery (see Celery hardening).
+- **Not verifiable here:**
+  - Delivery to a real Sentry project: needs an account and DSN.
+  - Alert rules: platform configuration, listed in `docs/OPERATIONS.md` section 6.
+- **Status: FIXED BUT NOT FULLY VERIFIED** (code and scrubbing verified locally; real delivery and alerting need accounts)
+
+### F-18: health checks ignored Redis
+
+- **Reproduction:** there was no readiness endpoint (`/health/ready` was a 404). `/health` reported only the database and always answered 200. With Redis down, nobody can log in.
+- **Fix:**
+  - `GET /api/v1/health/ready` returns 200 only when PostgreSQL and Redis both answer; otherwise 503 `NOT_READY`, with each check's status in `details` and the failing one named in the message.
+  - Like `/health`, it's served without the Cloudflare origin header, so platform probes can reach it.
+  - The session Redis client now has 5-second connect and read timeouts (`REDIS_SOCKET_TIMEOUT_SECONDS`). Before, a Redis that stopped answering would hold request threads with no time limit.
+  - Documented in `openapi.yaml` (valid) and `API.md`.
+- **Tests:** `tests/test_health_readiness.py` (6): ready; Redis refused; Redis timing out; database down; liveness stays 200 with Redis down; bounded client timeouts. Plus `test_trusted_proxy.py` (+1): readiness without the origin secret.
+- **Live:**
+  - Preview backend with Redis up: 200 `{"database":"ok","redis":"ok"}`.
+  - Restarted against a closed Redis port (6399): `/health/ready` answered **503 in 4.3 s** with `redis: unavailable`, while `/health` answered 200 in 0.2 s.
+  - Restored to the normal Redis; 200 again.
+- **Status: FIXED AND VERIFIED** (locally)
+
+### Celery hardening (audit Phase 18): a worker crash lost the job
+
+- **Reproduction:** the worker acknowledged a job when it started. Two scratch workers ran on a separate Redis DB 7 (not the owner's DB 0 or the preview's DB 5), one per behaviour. Each got a 30-second job and was killed with `taskkill /F` while the job ran.
+  - With **early acknowledgement (before)**, the job was gone: Redis held nothing to redeliver.
+- **Fix:**
+  - `app.ai_jobs.queues.worker_reliability_settings()`: `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`, and a `visibility_timeout` from `CELERY_VISIBILITY_TIMEOUT_SECONDS` (default 3600).
+  - The worker refuses to start if the timeout isn't longer than the longest task, which would otherwise make running jobs start twice.
+  - Task time limits now come from the same module, so the check and the limits can't drift apart.
+  - Safe because every task is idempotent: `run_ai_job` runs only a `queued` job and claims it in Redis, and the weekly report holds a lock per organization and week and refuses a second report for the same week.
+- **Tests:** `tests/test_celery_reliability.py` (5): settings on; timeout longer than the longest task; a short timeout is refused; longer AI deadlines raise the bar; a redelivered AI job that already started doesn't call the AI again.
+- **Live:**
+  - With **late acknowledgement (after)**, the killed job stayed in Redis's `unacked` set. After the 160-second test timeout it was redelivered to the restarted worker, which ran it to the end: `start delivery=1 … pid=12796`, then `start delivery=2 … pid=14332`, then `done delivery=2`, with the same request ID both times.
+  - One step was done by hand. On Windows, Celery never runs its event loop, and kombu's periodic restore sweep (every ~100 s) runs on that loop. So I made the same `QoS.restore_visible()` call the sweep makes on Linux. On Render's Linux workers that sweep runs by itself; that part is not verified here.
+  - The scratch workers were stopped and DB 7 emptied (it held only test keys).
+- **Status: FIXED BUT NOT FULLY VERIFIED** (crash, survival and redelivery shown; the automatic sweep runs only on Linux)
+
+### F-06: no verified restore; operations docs removed
+
+- **Fix:**
+  - New `docs/OPERATIONS.md`: services and start commands (one Beat), production configuration, deploy steps (pre-deploy migration, readiness health path), migrations policy, rollback for API, worker, scheduler, frontend and migrations, backups, the restore procedure (always into a new database), the restore drill, logs, request IDs and error tracking, background jobs, secret rotation with the effect of each, and an incident checklist.
+  - The READMEs stay minimal, as the owner made them; the guide lives in `docs/`.
+  - `backup_db.sh` pointed at a README section that no longer exists; it now points at `docs/OPERATIONS.md`. `restore_db.sh` says to restore into a new database.
+  - Recovery targets (data loss and recovery time) are left as an open owner decision, not invented.
+- **Drill:** schema level, because this database user can't create databases.
+  - Dumped `patchpreview` with `backup_db.sh`'s flags (`pg_dump --format=plain --no-owner --no-privileges`, gzipped): **6.1 MB in 2.1 s**.
+  - Restored into a new scratch schema `patchrestore` in one transaction with stop-on-error: **5.3 s**. Schema names were rewritten outside the COPY data only, after checking the dump named no other schema.
+  - Compared: **23 tables, 125,826 rows, 0 mismatches**; migration revision `b8d4f2a6c913` on both. Spot counts: organizations 2, users 122, invoices 5,008, payments 2,476, tasks 20,009, customers 3,005.
+  - Then dropped `patchrestore`. No other schema was written to.
+- **Not verified:** a full restore into a fresh database, and a Render managed-backup restore. Both need staging.
+- **Status: PARTIALLY FIXED** (procedure documented and a schema-level restore proven; a full-database restore is BLOCKED on a staging environment)
+
+### F-19: CI scope; the e2e tests wrote into the developer's database
+
+- **Reproduction:** `playwright.config.ts` used `reuseExistingServer: true` on :5173 and :5000, which are the ports the owner's own dev servers use. A local e2e run therefore created its test users and organizations in the owner's development database. The backend command (`FLASK_ENV=testing ./.venv/Scripts/python.exe …`) only worked in a Unix shell with a Windows path. CI ran no e2e, no dependency audit, and had no Dependabot.
+- **Fix:**
+  - **E2E isolation:** the tests start their own servers on :5175 and :5002 and never reuse a running one.
+    - The database must be named in `E2E_DATABASE_URL`; the run refuses to start otherwise. It's passed as both `TEST_DATABASE_URL` and `DATABASE_URL`, so a local `.env` can't be picked up.
+    - Environment goes through Playwright's `env` (works on Windows too), and Vite's `/api` proxy target can be set with `FLOWDESK_API_PROXY`.
+  - **CI** (`.github/workflows/ci.yml`):
+    - Read-only `permissions`.
+    - An e2e job with its own Postgres service, migrations and the installed Chrome.
+    - `pip-audit` on the backend requirements and `npm audit --omit=dev --audit-level=high` on the frontend.
+  - **Dependabot:** weekly for pip, npm (minor and patch grouped) and Actions.
+  - **ESLint and Ruff steps: NOT APPLICABLE.** The repository has no ESLint or Ruff configuration, and adding lint rules is a separate decision.
+- **New finding while adding the audit:** `pip-audit` reported three known vulnerabilities in the pinned backend packages.
+  - **Flask 3.0.3** (CVE-2026-27205, a missing `Vary: Cookie` on some session accesses). Already mitigated by `Cache-Control: no-store` on every API response. **Upgraded to 3.1.3.**
+  - **python-dotenv 1.0.1** (CVE-2026-28684, symlink following in `set_key`/`unset_key`). Not used by the app. **Upgraded to 1.2.2.**
+  - **Pillow 13.0.0** (CVE-2026-137940, an `ImageMath` division crash). No fixed release exists, and neither the app nor any installed dependency calls `ImageMath` (checked). CI ignores this one advisory, with the reason in the workflow, until Pillow ships a fix.
+  - After the upgrade: `pip-audit` reports no known vulnerabilities (1 ignored), and `npm audit` reports 0.
+  - The suite ran against the upgraded Flask in a separate venv, because the owner's main checkout shares the backend venv and still pins 3.0.3.
+- **Verify:**
+  - Locally, with servers on :5175 and :5002 and the throwaway `patchtest` schema: **3 of 3 e2e tests passed**.
+  - Without `E2E_DATABASE_URL` the run stops with the message.
+  - Both YAML files parse, and every step has `uses` or `run`.
+- **Not verified:** the workflow itself runs only on GitHub; that needs a push, which is the owner's call.
+- **Status: FIXED BUT NOT FULLY VERIFIED** (e2e isolation verified locally; the CI run needs a push)
+
+## Stage 6 result (2026-12-27)
+
+| Check | Result |
+| --- | --- |
+| Backend suite (Flask 3.1.3, python-dotenv 1.2.2, separate venv, `patchtest` schema) | 1831 passed, 0 failed, 1 skipped (12 min 21 s) |
+| Frontend suite (vitest) | 66 files, 338 tests passed |
+| TypeScript (`tsc -b --noEmit`) | clean |
+| E2E (Playwright, own ports :5175/:5002, `patchtest`) | 3 of 3 passed |
+| `pip-audit` / `npm audit --omit=dev` | 0 known vulnerabilities (1 Pillow advisory ignored, no fix released) / 0 |
+| OpenAPI spec | valid |
+
+| Finding | Status |
+| --- | --- |
+| F-05 error tracking, request IDs, structured logs | FIXED BUT NOT FULLY VERIFIED (real Sentry delivery and alert rules need accounts) |
+| F-18 readiness check | FIXED AND VERIFIED (locally) |
+| Celery hardening | FIXED BUT NOT FULLY VERIFIED (automatic redelivery sweep runs only on Linux) |
+| F-06 restore and operations guide | PARTIALLY FIXED (full-database restore BLOCKED on staging) |
+| F-19 CI scope and e2e isolation | FIXED BUT NOT FULLY VERIFIED (workflow runs only after a push) |
+| New: vulnerable Flask and python-dotenv pins | FIXED AND VERIFIED (upgraded; full suite passed) |
+
+The main checkout's shared `backend/.venv` still has Flask 3.0.3. Run `pip install -r requirements.txt` there after merging. All verification is local. Nothing in Stage 6 is committed yet.

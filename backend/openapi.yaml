@@ -5993,6 +5993,50 @@ paths:
                     success: true
                     message: FlowDesk API is healthy
                     data: { status: ok, database: ok }
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness check
+      description: >
+        200 only when PostgreSQL and Redis (sessions, rate limits, AI
+        limits) both answer; otherwise 503 with NOT_READY and the status of
+        each, so a deploy or load balancer stops routing to an instance
+        that can't serve requests. Like /health, it needs no session and
+        is served without the Cloudflare origin header.
+      operationId: getReadiness
+      responses:
+        "200":
+          description: Ready to serve requests
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [status, checks]
+                        properties:
+                          status:
+                            type: string
+                            enum: [ready]
+                          checks:
+                            $ref: "#/components/schemas/ReadinessChecks"
+        "503":
+          description: A dependency is unavailable (error code NOT_READY; details holds each check)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                redisDown:
+                  value:
+                    success: false
+                    error:
+                      code: NOT_READY
+                      message: "FlowDesk API is not ready: redis unavailable."
+                      details: { database: ok, redis: unavailable }
 
 components:
   securitySchemes:
@@ -6015,6 +6059,16 @@ components:
         themselves, since no session exists yet to protect.
 
   schemas:
+    ReadinessChecks:
+      type: object
+      required: [database, redis]
+      properties:
+        database:
+          type: string
+          enum: [ok, unavailable]
+        redis:
+          type: string
+          enum: [ok, unavailable]
     CreateOrganizationRequest:
       type: object
       description: Unknown fields are rejected (422), not silently dropped - e.g. role or user_id cannot be smuggled in to influence who becomes Owner.
