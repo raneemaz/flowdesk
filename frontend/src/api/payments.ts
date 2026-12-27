@@ -46,3 +46,19 @@ export function recordPayment(
     csrfToken,
   });
 }
+
+// F-03: void a payment with a required reason (Owner, Accountant). The
+// payment stays listed, marked voided; the response carries the
+// invoice's recomputed status and balance.
+export function voidPayment(
+  organizationId: string,
+  invoiceId: string,
+  paymentId: string,
+  reason: string,
+  csrfToken: string,
+): Promise<PaymentRecordedData> {
+  return apiFetch<PaymentRecordedData>(
+    `/organizations/${organizationId}/invoices/${invoiceId}/payments/${paymentId}/void`,
+    { method: "POST", body: { reason }, csrfToken },
+  );
+}

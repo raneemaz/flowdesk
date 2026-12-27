@@ -5,8 +5,8 @@ from app.auth.decorators import csrf_protect, login_required
 from app.authz.decorators import require_permission
 from app.authz.permissions import Permission
 from app.errors import APIError, validation_error_details
-from app.payments.schemas import CreatePaymentRequest, ListPaymentsQuery
-from app.payments.service import get_invoice_balance, list_payments, record_payment
+from app.payments.schemas import CreatePaymentRequest, ListPaymentsQuery, VoidPaymentRequest
+from app.payments.service import get_invoice_balance, list_payments, record_payment, void_payment
 
 payments_bp = Blueprint("payments", __name__)
 
@@ -57,6 +57,30 @@ def post_invoice_payments(organization_id, invoice_id):
     if created:
         return _payment_response(payment, message="Payment recorded", status_code=201)
     return _payment_response(payment, message="Payment already recorded", status_code=200)
+
+
+@payments_bp.route(
+    "/organizations/<uuid:organization_id>/invoices/<uuid:invoice_id>/payments/<uuid:payment_id>/void",
+    methods=["POST"],
+)
+@login_required
+@csrf_protect
+@require_permission(Permission.INVOICE_PAYMENT_MANAGE)
+def post_void_payment(organization_id, invoice_id, payment_id):
+    """F-03 (decision D2): void a payment with a required reason. Owner
+    and Accountant only (INVOICE_PAYMENT_MANAGE). Idempotent."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        raise APIError("Request body must be valid JSON.", status_code=400, code="BAD_REQUEST")
+    try:
+        data = VoidPaymentRequest.model_validate(payload)
+    except ValidationError as exc:
+        raise APIError(
+            "Validation failed", status_code=422, code="VALIDATION_ERROR", details=validation_error_details(exc)
+        )
+
+    payment = void_payment(organization_id, invoice_id, payment_id, g.current_membership.id, reason=data.reason)
+    return _payment_response(payment, message="Payment voided", status_code=200)
 
 
 @payments_bp.route("/organizations/<uuid:organization_id>/invoices/<uuid:invoice_id>/payments", methods=["GET"])

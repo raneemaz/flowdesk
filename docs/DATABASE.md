@@ -766,6 +766,9 @@ and its `payments` equivalent prove the cross-tenant case is rejected.
 | `notes` | text, nullable | |
 | `idempotency_key` | varchar(255) | required, non-blank (`@validates`) - **FD-043**. Client-supplied, at the user's explicit direction over a server-side duplicate-detection heuristic - satisfies Section 13's mandatory "duplicate payment request -> no duplicate transaction created" scenario. Unique **per organization** (`UniqueConstraint(organization_id, idempotency_key)`, not per-invoice) - see below |
 | `recorded_by` | UUID | required, indexed - **composite FK**, see below |
+| `voided_at` | timestamptz, nullable | **F-03** (migration `b8d4f2a6c913`): when the payment was voided. A voided payment is kept but counts toward no total |
+| `voided_by` | UUID, nullable | **F-03**: composite FK `(voided_by, organization_id)` → `memberships`, so the voider is a member of the same organization |
+| `void_reason` | varchar(500), nullable | **F-03**: required by the API when voiding. Check constraint `ck_payments_void_fields_together`: all three void columns are set together or all are null |
 | `created_at`, `updated_at` | timestamptz | |
 
 **`recorded_by` is DB-enforced to the correct organization - a

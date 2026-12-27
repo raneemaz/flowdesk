@@ -79,6 +79,13 @@ export function describeActivity(entry: ActivityLogPublic, nameOf: (membershipId
         text: `${actor} recorded a payment${str(meta.amount) ? ` of ${meta.amount}` : ""}`,
         link: str(meta.invoice_id) ? `/invoices/${meta.invoice_id}` : null,
       };
+    case "payment_voided":
+      return {
+        text: `${actor} voided a payment${str(meta.amount) ? ` of ${meta.amount}` : ""}${
+          str(meta.reason) ? ` (${meta.reason})` : ""
+        }`,
+        link: str(meta.invoice_id) ? `/invoices/${meta.invoice_id}` : null,
+      };
     case "employee_invited":
       return {
         text: `${actor} invited ${str(meta.email) ?? "someone"} as ${roleLabel(meta.role)}`,

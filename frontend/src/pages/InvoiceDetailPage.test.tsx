@@ -122,6 +122,25 @@ function mockCommonQueries(options: { payments?: PaymentPublic[] } = {}) {
   });
 }
 
+function payment(overrides: Partial<PaymentPublic> = {}): PaymentPublic {
+  return {
+    id: "p1",
+    invoice_id: "inv-1",
+    amount: "40.00",
+    payment_date: "2026-01-15",
+    method: "cash",
+    reference: null,
+    notes: null,
+    idempotency_key: "key-1",
+    recorded_by: "m1",
+    created_at: "now",
+    voided_at: null,
+    voided_by: null,
+    void_reason: null,
+    ...overrides,
+  };
+}
+
 describe("InvoiceDetailPage", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -158,6 +177,9 @@ describe("InvoiceDetailPage", () => {
           idempotency_key: "key-1",
           recorded_by: "m1",
           created_at: "now",
+          voided_at: null,
+          voided_by: null,
+          void_reason: null,
         },
       ],
     });
@@ -167,6 +189,97 @@ describe("InvoiceDetailPage", () => {
     await screen.findByText("Amount paid");
     expect((await screen.findAllByText("$40.00")).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("$60.00")).toBeInTheDocument();
+  });
+
+  it("shows a voided payment struck through with its reason and leaves it out of amount paid (F-03)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue({ ...SENT_INVOICE, status: "partially_paid" });
+    mockCommonQueries({
+      payments: [
+        payment({ id: "p1", amount: "40.00" }),
+        payment({
+          id: "p2",
+          amount: "25.00",
+          idempotency_key: "key-2",
+          voided_at: "2026-01-20T10:00:00Z",
+          voided_by: "m1",
+          void_reason: "Duplicate entry",
+        }),
+      ],
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("Voided")).toBeInTheDocument();
+    expect(screen.getByText("Voided on 2026-01-20: Duplicate entry")).toBeInTheDocument();
+    expect(screen.getByText("$25.00")).toHaveClass("line-through");
+    // Amount paid counts only the $40.00; balance due is $60.00.
+    expect(screen.getByText("$60.00")).toBeInTheDocument();
+    // Only the payment that still counts can be voided.
+    expect(screen.getAllByRole("button", { name: /^Void the payment/ })).toHaveLength(1);
+  });
+
+  it("voids a payment after asking for a reason (F-03)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue({ ...SENT_INVOICE, status: "partially_paid" });
+    mockCommonQueries({ payments: [payment()] });
+    const voidSpy = vi.spyOn(paymentsApi, "voidPayment").mockResolvedValue({
+      payment: payment({ voided_at: "2026-01-20T10:00:00Z", voided_by: "m1", void_reason: "Wrong invoice" }),
+      invoice: SENT_INVOICE,
+      amount_paid: "0.00",
+      balance_due: "100.00",
+    });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Void the payment of $40.00 on 2026-01-15" }));
+    await user.click(await screen.findByRole("button", { name: "Void payment" }));
+    expect(await screen.findByText("Say why this payment is being voided.")).toBeInTheDocument();
+    expect(voidSpy).not.toHaveBeenCalled();
+
+    await user.type(screen.getByLabelText("Reason"), "  Wrong invoice  ");
+    await user.click(screen.getByRole("button", { name: "Void payment" }));
+
+    await waitFor(() => expect(voidSpy).toHaveBeenCalledWith("org-1", "inv-1", "p1", "Wrong invoice", "csrf-abc"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("shows the server's message in the dialog when a void fails (F-03)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue({ ...SENT_INVOICE, status: "partially_paid" });
+    mockCommonQueries({ payments: [payment()] });
+    vi.spyOn(paymentsApi, "voidPayment").mockRejectedValue(new ApiError(404, "NOT_FOUND", "Not found.", {}));
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /^Void the payment/ }));
+    await user.type(await screen.findByLabelText("Reason"), "Typo");
+    await user.click(screen.getByRole("button", { name: "Void payment" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not found.");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("offers no Void action to a Manager (F-03)", async () => {
+    mockAuthenticated("manager");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue({ ...SENT_INVOICE, status: "partially_paid" });
+    mockCommonQueries({ payments: [payment()] });
+
+    renderPage();
+
+    expect((await screen.findAllByText("$40.00")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: /^Void the payment/ })).not.toBeInTheDocument();
+  });
+
+  it("hides Cancel invoice on an overdue invoice while a payment still counts (F-03)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(invoicesApi, "getInvoice").mockResolvedValue({ ...SENT_INVOICE, status: "overdue" });
+    mockCommonQueries({ payments: [payment()] });
+
+    renderPage();
+
+    expect((await screen.findAllByText("$40.00")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: "Cancel invoice" })).not.toBeInTheDocument();
   });
 
   it("shows Issue/Cancel actions and a PDF link for an owner on a payable invoice", async () => {
@@ -234,6 +347,9 @@ describe("InvoiceDetailPage", () => {
         idempotency_key: "generated-key",
         recorded_by: "m1",
         created_at: "now",
+        voided_at: null,
+        voided_by: null,
+        void_reason: null,
       },
       invoice: { ...SENT_INVOICE, status: "partially_paid" },
       amount_paid: "40.00",
