@@ -184,6 +184,9 @@ class CustomerRequest(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
             "id": str(self.id),
             "organization_id": str(self.organization_id),
             "customer_id": str(self.customer_id),
+            # F-02: the customer's name, so lists don't have to look it up
+            # among a capped page of customers.
+            "customer_name": self.customer.name if self.customer is not None else None,
             "title": self.title,
             "description": self.description,
             "category": self.category,

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { listActivity } from "@/api/activity";
 import { ApiError } from "@/api/client";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { Button } from "@/components/ui/button";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { describeActivity } from "@/features/activity/describe";
@@ -28,11 +28,9 @@ export function ActivityPage() {
 
   // Names for the people in each entry. Members who have since left
   // aren't in the directory any more, so they read as "A former member".
-  const { data: employees } = useQuery({
-    queryKey: ["employees-for-activity-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesDirectory = useEmployeeDirectory(organizationId, Boolean(organizationId));
+  const employees = employeesDirectory.data ? { employees: employeesDirectory.employees } : undefined;
   const names = new Map((employees?.employees ?? []).map((employee) => [employee.membership_id, employee.name]));
   const nameOf = (membershipId: string | null) =>
     membershipId ? (names.get(membershipId) ?? "A former member") : "FlowDesk";

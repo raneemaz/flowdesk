@@ -115,6 +115,38 @@ describe("TaskDetailPage", () => {
     expect(screen.getByRole("button", { name: "Edit task" })).toBeInTheDocument();
   });
 
+  it("shows every comment, loading past the first 100 on request (F-02)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(tasksApi, "getTask").mockResolvedValue(TASK);
+    vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+    mockCommonQueries();
+    const commentsSpy = vi.spyOn(tasksApi, "listTaskComments").mockImplementation(async (_org, _task, page = 1) => {
+      const start = (page - 1) * 100;
+      const count = page === 1 ? 100 : 50;
+      return {
+        comments: Array.from({ length: count }, (_, i) => ({
+          id: `c${start + i + 1}`,
+          task_id: "t1",
+          author_membership_id: "m1",
+          body: `Comment number ${start + i + 1}`,
+          created_at: "2026-01-01T00:00:00Z",
+        })),
+        meta: { page, per_page: 100, total: 150, total_pages: 2 },
+      };
+    });
+    const user = userEvent.setup();
+
+    renderPage();
+
+    expect(await screen.findByText("Comment number 100")).toBeInTheDocument();
+    expect(screen.queryByText("Comment number 150")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more comments (100 of 150)" }));
+
+    expect(await screen.findByText("Comment number 150")).toBeInTheDocument();
+    expect(commentsSpy).toHaveBeenLastCalledWith("org-1", "t1", 2, 100);
+    expect(screen.queryByRole("button", { name: /^Show more comments/ })).not.toBeInTheDocument();
+  });
+
   it("does not show an Edit button for a non-manager assignee", async () => {
     mockAuthenticated("employee");
     vi.spyOn(tasksApi, "getTask").mockResolvedValue({ ...TASK, assignee_membership_id: "m1" });

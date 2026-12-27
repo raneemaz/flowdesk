@@ -3,13 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { listCustomers } from "@/api/customers";
 import { getFinancialSummary, listInvoices } from "@/api/invoices";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useOrganization } from "@/contexts/OrganizationContext";
+import { CustomerCombobox } from "@/features/customers/CustomerCombobox";
 import { STATUS_LABELS, STATUS_OPTIONS } from "@/features/invoices/constants";
 import { canManageInvoices, canViewFinancialReports } from "@/features/invoices/permissions";
 import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
@@ -21,11 +21,13 @@ const PER_PAGE = 20;
 interface Filters {
   status: InvoiceStatus | "";
   customerId: string;
+  /** The chosen customer's name, only to show it in the filter box. */
+  customerName: string;
   dueDateFrom: string;
   dueDateTo: string;
 }
 
-const EMPTY_FILTERS: Filters = { status: "", customerId: "", dueDateFrom: "", dueDateTo: "" };
+const EMPTY_FILTERS: Filters = { status: "", customerId: "", customerName: "", dueDateFrom: "", dueDateTo: "" };
 
 // Deliberately minimal (no page-level nav of its own), same
 // convention CustomerListPage/RequestListPage already established.
@@ -42,12 +44,6 @@ export function InvoiceListPage() {
   const [appliedFilters, setAppliedFilters] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
 
-  const { data: customersData } = useQuery({
-    queryKey: ["customers-for-invoice-names", organizationId],
-    queryFn: () => listCustomers(organizationId, { perPage: 100 }),
-    enabled: Boolean(organizationId),
-  });
-  const customerNameById = new Map((customersData?.customers ?? []).map((c) => [c.id, c.name]));
 
   const { data: summary } = useQuery({
     queryKey: ["invoices-financial-summary", organizationId],
@@ -131,23 +127,18 @@ export function InvoiceListPage() {
               ))}
             </Select>
           </div>
-          {customersData && customersData.customers.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="customer-filter">Customer</Label>
-              <Select
-                id="customer-filter"
-                value={draftFilters.customerId}
-                onChange={(event) => setDraftFilters((prev) => ({ ...prev, customerId: event.target.value }))}
-              >
-                <option value="">Any customer</option>
-                {customersData.customers.map((customer) => (
-                  <option key={customer.id} value={customer.id}>
-                    {customer.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          )}
+          {/* F-02: searches every customer, not the first 100. */}
+          <div className="flex min-w-[220px] flex-col gap-1.5">
+            <Label htmlFor="customer-filter">Customer</Label>
+            <CustomerCombobox
+              organizationId={organizationId}
+              id="customer-filter"
+              value={draftFilters.customerId}
+              selectedName={draftFilters.customerName}
+              placeholder="Any customer"
+              onChange={(customerId, customerName) => setDraftFilters((prev) => ({ ...prev, customerId, customerName }))}
+            />
+          </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="due-from-filter">Due from</Label>
             <Input
@@ -204,7 +195,7 @@ export function InvoiceListPage() {
                         {invoice.invoice_number}
                       </Link>
                     </td>
-                    <td className="px-4 py-2">{customerNameById.get(invoice.customer_id) ?? "—"}</td>
+                    <td className="px-4 py-2">{invoice.customer_name ?? "—"}</td>
                     <td className="px-4 py-2">{STATUS_LABELS[invoice.status]}</td>
                     <td className="px-4 py-2">{invoice.due_date ?? "—"}</td>
                     <td className="px-4 py-2">

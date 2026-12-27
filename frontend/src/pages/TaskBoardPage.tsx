@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { listTasks, updateTaskStatus } from "@/api/tasks";
 import { Button } from "@/components/ui/button";
 import { TasksNav } from "@/components/TasksNav";
@@ -28,11 +28,9 @@ export function TaskBoardPage() {
   const queryClient = useQueryClient();
   const [moveError, setMoveError] = useState<string | null>(null);
 
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-task-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: canManage && Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, canManage && Boolean(organizationId));
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const employeeNameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
 
   const { data, isPending, isError, error } = useQuery({

@@ -31,6 +31,7 @@ const REQUEST: CustomerRequestPublic = {
   id: "r1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   title: "Can't log in",
   description: null,
   category: null,

@@ -25,6 +25,8 @@ export interface InvoicePublic {
   id: string;
   organization_id: string;
   customer_id: string;
+  /** F-02: the customer's name, so lists needn't look it up. */
+  customer_name: string | null;
   invoice_number: string;
   status: InvoiceStatus;
   issue_date: string | null;

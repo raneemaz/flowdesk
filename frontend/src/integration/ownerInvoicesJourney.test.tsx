@@ -22,6 +22,7 @@ describe("owner invoices journey", () => {
       id: "inv-1",
       organization_id: "org-1",
       customer_id: "c1",
+      customer_name: "Jane Customer",
       invoice_number: "INV-0001",
       status: "sent",
       currency: "USD",

@@ -49,6 +49,7 @@ const SAMPLE_INVOICE: InvoicePublic = {
   id: "inv-1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   invoice_number: "INV-0001",
   status: "draft",
   issue_date: null,
@@ -176,6 +177,42 @@ describe("InvoiceListPage", () => {
     renderPage();
 
     expect(await screen.findByRole("link", { name: "+ New invoice" })).toBeInTheDocument();
+  });
+
+  it("names each invoice's customer from the invoice itself, without loading customers (F-02)", async () => {
+    mockAuthenticated("accountant");
+    const customersSpy = vi.spyOn(customersApi, "listCustomers");
+    vi.spyOn(invoicesApi, "listInvoices").mockResolvedValue({
+      invoices: [{ ...SAMPLE_INVOICE, customer_id: "c2999", customer_name: "Customer 2999" }],
+      meta: { page: 1, per_page: 20, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(invoicesApi, "getFinancialSummary").mockRejectedValue(new Error("not needed"));
+
+    renderPage();
+
+    expect(await within(await screen.findByRole("table")).findByText("Customer 2999")).toBeInTheDocument();
+    expect(customersSpy).not.toHaveBeenCalled();
+  });
+
+  it("filters by a customer found by searching (F-02)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customersApi, "listCustomers").mockResolvedValue({
+      customers: [{ ...SAMPLE_CUSTOMER, id: "c2999", name: "Customer 2999" }],
+      meta: { page: 1, per_page: 20, total: 1, total_pages: 1 },
+    });
+    const listSpy = vi.spyOn(invoicesApi, "listInvoices").mockResolvedValue({
+      invoices: [],
+      meta: { page: 1, per_page: 20, total: 0, total_pages: 0 },
+    });
+    vi.spyOn(invoicesApi, "getFinancialSummary").mockRejectedValue(new Error("not needed"));
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.type(await screen.findByRole("combobox", { name: "Customer" }), "2999");
+    await user.click(await screen.findByRole("option", { name: "Customer 2999" }));
+    await user.click(screen.getByRole("button", { name: "Search" }));
+
+    await waitFor(() => expect(listSpy).toHaveBeenCalledWith("org-1", expect.objectContaining({ customerId: "c2999" })));
   });
 
   it("applies filters only after submitting", async () => {

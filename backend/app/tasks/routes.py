@@ -12,6 +12,8 @@ from app.tasks.schemas import (
     ListTaskCommentsQuery,
     ListTaskHistoryQuery,
     ListTasksQuery,
+    TaskCalendarQuery,
+    CALENDAR_PREVIEW_LIMIT,
     UpdateTaskRequest,
     UpdateTaskStatusRequest,
 )
@@ -27,6 +29,7 @@ from app.tasks.service import (
     list_task_history,
     list_tasks,
     serialize_task,
+    task_calendar,
     update_task,
     update_task_status,
 )
@@ -104,6 +107,44 @@ def get_tasks(organization_id):
         "message": "Tasks retrieved",
         "data": [serialize_task(task, organization_timezone) for task in tasks],
         "meta": {"page": query.page, "per_page": query.per_page, "total": total, "total_pages": total_pages},
+    }
+    return jsonify(body), 200
+
+
+@tasks_bp.route("/organizations/<uuid:organization_id>/tasks/calendar", methods=["GET"])
+@login_required
+@require_permission(Permission.TASK_VIEW_UPDATE)
+def get_task_calendar(organization_id):
+    """F-02: per-day task counts plus the first few tasks of each day, so
+    the calendar never silently drops tasks in a busy month."""
+    try:
+        query = TaskCalendarQuery.model_validate(request.args.to_dict())
+    except ValidationError as exc:
+        raise APIError(
+            "Validation failed", status_code=422, code="VALIDATION_ERROR", details=validation_error_details(exc)
+        )
+
+    days = task_calendar(
+        organization_id,
+        scope=g.permission_scope,
+        caller_membership_id=g.current_membership.id,
+        due_date_from=query.due_date_from,
+        due_date_to=query.due_date_to,
+        preview_limit=CALENDAR_PREVIEW_LIMIT,
+    )
+    organization_timezone = g.current_membership.organization.timezone
+    body = {
+        "success": True,
+        "message": "Task calendar retrieved",
+        "data": [
+            {
+                "date": day.isoformat(),
+                "total": total,
+                "tasks": [serialize_task(task, organization_timezone) for task in tasks],
+            }
+            for day, total, tasks in days
+        ],
+        "meta": {"preview_limit": CALENDAR_PREVIEW_LIMIT},
     }
     return jsonify(body), 200
 

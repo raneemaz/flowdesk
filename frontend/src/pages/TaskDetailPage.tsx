@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { listDepartments } from "@/api/departments";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import {
   assignTask,
   createTaskComment,
@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ShowMoreButton, usePagedList } from "@/lib/usePagedList";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { PRIORITY_OPTIONS, STATUS_LABELS } from "@/features/tasks/constants";
@@ -66,11 +67,9 @@ export function TaskDetailPage() {
   // never grants `none`, and `name` is present even at `limited` scope
   // (docs/API.md's Employee directory section), so this works
   // regardless of role, unlike the department lookup below.
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-task-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, Boolean(organizationId));
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const nameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
 
   // Only Owner/Manager can list departments (DEPARTMENT_MANAGE has no
@@ -84,17 +83,20 @@ export function TaskDetailPage() {
   });
   const departmentNameById = new Map((departments ?? []).map((d) => [d.id, d.name]));
 
-  const { data: commentsData } = useQuery({
-    queryKey: ["task-comments", organizationId, taskId],
-    queryFn: () => listTaskComments(organizationId, taskId!, 1, 100),
-    enabled: Boolean(organizationId && taskId && task),
-  });
+  // F-02: every comment, a page at a time (not just the first 100).
+  const commentsList = usePagedList(
+    ["task-comments", organizationId, taskId],
+    (page) => listTaskComments(organizationId, taskId!, page, 100).then((r) => ({ items: r.comments, meta: r.meta })),
+    Boolean(organizationId && taskId && task),
+  );
+  const commentsData = commentsList.data ? { comments: commentsList.items } : undefined;
 
-  const { data: historyData } = useQuery({
-    queryKey: ["task-history", organizationId, taskId],
-    queryFn: () => listTaskHistory(organizationId, taskId!, 1, 100),
-    enabled: Boolean(organizationId && taskId && task),
-  });
+  const historyList = usePagedList(
+    ["task-history", organizationId, taskId],
+    (page) => listTaskHistory(organizationId, taskId!, page, 100).then((r) => ({ items: r.entries, meta: r.meta })),
+    Boolean(organizationId && taskId && task),
+  );
+  const historyData = historyList.data ? { entries: historyList.items } : undefined;
 
   const editForm = useForm<UpdateTaskFormValues>({ resolver: zodResolver(updateTaskSchema) });
 
@@ -422,6 +424,7 @@ export function TaskDetailPage() {
                 />
               );
             })}
+            <ShowMoreButton list={commentsList} noun="comments" />
           </div>
           <form className="flex flex-col gap-2" onSubmit={commentForm.handleSubmit(onCommentSubmit)} noValidate>
             <Label htmlFor="comment-body" className="sr-only">
@@ -462,6 +465,7 @@ export function TaskDetailPage() {
               );
             })}
           </ul>
+          <ShowMoreButton list={historyList} noun="history" />
         </div>
       </div>
     </div>

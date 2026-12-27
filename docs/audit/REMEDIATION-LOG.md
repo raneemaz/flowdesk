@@ -354,5 +354,89 @@ Done only in the `patchpreview` schema (local preview data), in one transaction 
 | --- | --- |
 | F-03 payment correction (void) and cancel-with-money hole | FIXED AND VERIFIED |
 
-All verification is local. Nothing in Stage 2 is committed yet. The migration is applied to `patchtest` and `patchpreview` only.
+All verification is local. Stage 2 was committed to `security/apply-patches` as `4757076` on 2026-12-27, with the owner's approval. The migration is applied to `patchtest` and `patchpreview` only.
+
+### F-02: pickers, name lookups and the calendar silently stopped at 100 records (Stage 3)
+
+**Reproduction (current code, not the audit's list alone).** A search found **14 places** loading "page 1, 100 per page" and treating it as everything. That's more than the audit listed. They fall into five groups:
+1. **Customer pickers:** the invoice form, the request form, and the customer filters on the invoice and request lists. Preview has 3,003 customers; only the first 100 could be chosen.
+2. **Customer names in lists:** invoice and request rows were named from that same first-100 page. Invoices for customer 101+ showed "—".
+3. **Employee names and pickers** on 8 pages (task list, board and detail; request list and detail; activity; departments; employee profile). Employee 101+ couldn't be assigned and showed as "—".
+4. **Finding your own membership:** the support dashboard and "My tasks" fallback looked the user up among the first 100 employees, so anyone past the 100th never found themselves.
+5. **Lists capped at 100:**
+   - The calendar loaded the first 100 tasks of a six-week range. December 2026 in preview has **3,397** tasks due, about 110 a day.
+   - Task and request comments and history were capped too. Comments are oldest first, so the newest ones were the ones hidden.
+
+Failing tests written first:
+- `tests/test_tasks_calendar.py`: **13 failed** (no such endpoint).
+- `customer_name` tests on the invoice and request lists: **2 failed**.
+
+**Root cause.** The API pages everything at 100 at most (correct, NFR-010), but the UI read one page as if it were the whole set and said nothing about the rest.
+
+**Fix.**
+- **Backend:**
+  - New `GET /organizations/{id}/tasks/calendar?due_date_from&due_date_to`: for each day with tasks, the full count plus the first 3 tasks (most urgent, then newest). Range required, at most 42 days. Same permission and assigned-only scope as the task list.
+  - `customer_name` added to invoice and request responses (additive). The list queries load customers with `selectinload`, so there's no N+1.
+- **Frontend:**
+  - **Calendar:** shows the 3 previews and "+N more" per day. "+N more" opens a dialog listing every task due that day, 50 at a time with "Show more". Phones show dots with a "+N" count, and the agenda list gets "+N more".
+  - **`CustomerCombobox`:** a typeahead searched on the server (`?search=`). It says "Showing 20 of 3003. Keep typing to narrow it down." It replaces all four customer selects.
+  - **Lists name customers** from `customer_name`, and no longer load customers just for names.
+  - **`useEmployeeDirectory` / `listAllEmployees`:** pages through the whole directory, and every employee name lookup and picker uses it.
+  - **Own membership:** taken from `GET /organizations` (`membership_id`), with the whole-directory lookup only as a fallback.
+  - **Comments and history** on task and request detail page through with "Show more comments (100 of 150)".
+- **Docs:** `docs/API.md`, `openapi.yaml` (validated).
+
+**Files.**
+- Backend:
+  - `app/tasks/schemas.py`, `service.py`, `routes.py`
+  - `app/models/invoice.py`, `app/models/customer_request.py`
+  - `app/invoices/service.py`, `app/customer_requests/service.py`
+  - `openapi.yaml`
+  - Tests: `tests/test_tasks_calendar.py` (new, 13); `test_invoices_list.py` (+1), `test_customer_requests_list.py` (+1); shape tests in `test_invoice_model.py` and `test_customer_request_model.py`.
+- Frontend:
+  - `src/api/tasks.ts`
+  - New: `src/features/tasks/DayTasksDialog.tsx`, `src/features/customers/CustomerCombobox.tsx` (+ test, 3), `src/features/employees/useEmployeeDirectory.ts` (+ test, 2), `src/lib/usePagedList.tsx`
+  - `src/pages/TaskCalendarPage.tsx` (+2 tests), `InvoiceFormPage.tsx` (+1 assertion), `InvoiceListPage.tsx` (+2 tests), `RequestListPage.tsx`, `TaskDetailPage.tsx` (+1 test), `RequestDetailPage.tsx`
+  - The 8 pages that used employees
+  - `src/features/dashboard/useOwnMembershipId.ts`, `CustomerSupportDashboard.tsx`, `RoleDashboard.tsx`, `src/pages/HomePage.tsx`, `MyTasksPage.tsx`
+  - `src/types/invoice.ts`, `customerRequest.ts`, and the fixtures that use them
+- Docs: `docs/API.md`.
+
+**Tests.**
+- **Backend:**
+  - Calendar: 150 tasks on one day are reported as 150 with 3 previews; 150 tasks over a month add up to 150; range bounds; empty days left out; urgent first; an employee counts only their own tasks; other organizations are excluded (404); bad and over-long ranges get 422; the 42-day grid is accepted; 401.
+  - Customer name on invoices (list and detail) and on requests.
+  - The two exact-shape tests now expect `customer_name`.
+  - Related files: **36 + 134 passed**. Full run below.
+- **Frontend:** the full run passed, **63 files, 313 tests**; `tsc` is clean.
+- No `perPage: 100` or `1, 100` fetch is left in app code (`grep`); the only match is a comment.
+
+**Workflow check (preview :5174 → :5001, new code).**
+- **Calendar, December 2026:** 3 chips plus "+N more" per day. The API's per-day totals add up to **3,397**, matching the database. "+125 more" on 11 December opened the day list: "125 tasks, showing 50", then 100, then all 125, and "Show more" disappeared. At phone width: dots with "+114", and the agenda has "+118 more".
+- **New invoice:** the customer box said "Showing 20 of 3003". Typing "Customer 2999" found it; I created a draft for it. The invoice list names it "Customer 2999", and the edit form's customer box shows "Customer 2999".
+- **Employees:** I added 120 test employees to the preview org (preview schema only; 122 members). The task assignee picker lists all 122. Assigning to "Preview Employee 120" saved and shows the name.
+- **Not checked in the browser:** the request form's customer box and the comment "Show more". The preview data has no task with over 100 comments; the vitest tests cover both.
+
+**Status: FIXED AND VERIFIED** (locally).
+
+## Stage 3 result (2026-12-28)
+
+| Check | After Stage 2 | After Stage 3 |
+| --- | --- | --- |
+| Backend, full suite (`patchtest`, run alone) | 1756 passed, 1 failed (shape test, fixed), 1 skipped | **1773 passed, 1 failed, 1 skipped** (12 min), see below |
+| Frontend, `vitest run` | 61 files, 303 tests | **63 files, 313 tests, 0 failed** |
+| Frontend, `tsc -b --noEmit` | clean | **clean** |
+| OpenAPI spec validation | valid | **valid** |
+
+- **The one failure is a flaky test that predates this work, not an F-02 regression:** `test_auth_email_verification.py::test_a_re_sent_link_states_its_real_remaining_validity`.
+  - Rerun alone three times: failed once, passed twice. No F-02 code is involved.
+  - **Cause:** `describe_expiry` rounds the remaining time down to whole hours. The test expects a new link to say "about 23 hours". When the link's creation and the email's wording read the clock on the same Windows clock tick, exactly 24 hours remain and the email correctly says "about 24 hours".
+  - The app's wording is right; the test's assumption is wrong. Noted for Stage 5 (flaky tests) next to `ownerTasksJourney.test.tsx`; not changed here.
+- **Preview data added for the check:** 120 test employees (`preview-emp-001..120@example.com`, unusable password) in the `patchpreview` schema, plus one draft invoice for "Customer 2999". Not in the user's public schema.
+
+| Finding | Status |
+| --- | --- |
+| F-02 100-record caps (pickers, names, calendar, own membership, comments and history) | FIXED AND VERIFIED |
+
+All verification is local. Nothing in Stage 3 is committed yet.
 

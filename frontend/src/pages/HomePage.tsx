@@ -56,7 +56,11 @@ export function HomePage() {
               {ROLE_LABELS[activeMembership.role] ?? activeMembership.role}
             </p>
           </div>
-          <RoleDashboard role={activeMembership.role} organizationId={organizationId} />
+          <RoleDashboard
+            role={activeMembership.role}
+            organizationId={organizationId}
+            ownMembershipId={activeMembership.membership_id}
+          />
         </>
       )}
     </div>

@@ -71,6 +71,29 @@ class ListTasksQuery(BaseModel):
         return self
 
 
+CALENDAR_MAX_DAYS = 42  # a month grid: six weeks
+CALENDAR_PREVIEW_LIMIT = 3
+
+
+class TaskCalendarQuery(BaseModel):
+    """F-02: GET /organizations/{id}/tasks/calendar. Both ends are
+    required and the range is at most one month grid, so the per-day
+    query stays bounded however busy the organization is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    due_date_from: date
+    due_date_to: date
+
+    @model_validator(mode="after")
+    def _range_is_a_month_grid_at_most(self):
+        if self.due_date_from > self.due_date_to:
+            raise ValueError("due_date_from must not be after due_date_to")
+        if (self.due_date_to - self.due_date_from).days + 1 > CALENDAR_MAX_DAYS:
+            raise ValueError(f"The range can be at most {CALENDAR_MAX_DAYS} days.")
+        return self
+
+
 class AssignTaskRequest(BaseModel):
     """FD-027: body for PATCH /organizations/{id}/tasks/{task_id}/assign.
     `assignee_membership_id` is required (not optional-to-omit, unlike

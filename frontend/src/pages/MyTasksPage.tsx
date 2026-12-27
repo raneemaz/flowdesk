@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { listEmployees } from "@/api/employees";
 import { TaskListView } from "@/components/TaskListView";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
+import { listAllEmployees } from "@/features/employees/useEmployeeDirectory";
 import { canManageTasks } from "@/features/tasks/permissions";
 
 // For an Owner/Manager, GET /tasks sees every task in the org by
@@ -29,7 +29,8 @@ export function MyTasksPage() {
   const { data: lookedUpMembershipId, isPending: isLookupPending } = useQuery({
     queryKey: ["own-membership-id", organizationId, user?.email],
     queryFn: async () => {
-      const { employees } = await listEmployees(organizationId, { perPage: 100 });
+      // F-02: the whole directory, not the first 100.
+      const employees = await listAllEmployees(organizationId);
       return employees.find((employee) => employee.email === user?.email)?.membership_id ?? null;
     },
     enabled: canManage && !knownMembershipId && Boolean(organizationId) && Boolean(user),

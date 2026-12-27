@@ -5,9 +5,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { listCustomers } from "@/api/customers";
 import { createRequest, listRequests } from "@/api/customerRequests";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -16,6 +15,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
+import { CustomerCombobox } from "@/features/customers/CustomerCombobox";
 import { canManageCustomers } from "@/features/customers/permissions";
 import { PRIORITY_OPTIONS, STATUS_OPTIONS } from "@/features/requests/constants";
 import { canManageRequests } from "@/features/requests/permissions";
@@ -28,6 +28,8 @@ interface Filters {
   status: RequestStatus | "";
   priority: RequestPriority | "";
   customerId: string;
+  /** The chosen customer's name, only to show it in the filter box. */
+  customerName: string;
   assigneeMembershipId: string;
   dueDateFrom: string;
   dueDateTo: string;
@@ -37,6 +39,7 @@ const EMPTY_FILTERS: Filters = {
   status: "",
   priority: "",
   customerId: "",
+  customerName: "",
   assigneeMembershipId: "",
   dueDateFrom: "",
   dueDateTo: "",
@@ -62,22 +65,16 @@ export function RequestListPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Only a canManageCustomers viewer may ever call this - an Employee's
-  // CUSTOMER_MANAGE scope is `none` and this query would just 403
-  // (docs/API.md's Customers section), so it's gated the same way the
-  // department filter is gated on canManage elsewhere in this codebase.
-  const { data: customersData } = useQuery({
-    queryKey: ["customers-for-request-names", organizationId],
-    queryFn: () => listCustomers(organizationId, { perPage: 100 }),
-    enabled: canSeeCustomers && Boolean(organizationId),
-  });
-  const customerNameById = new Map((customersData?.customers ?? []).map((c) => [c.id, c.name]));
+  // F-02: customer names come on each request (customer_name), and the
+  // pickers search every customer on the server, instead of a capped
+  // list of the first 100 customers. The customer filter is still shown
+  // only to canManageCustomers viewers (an Employee's CUSTOMER_MANAGE
+  // scope is `none`, so the search would 403).
+  const [newCustomerName, setNewCustomerName] = useState("");
 
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-request-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: canManage && Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, canManage && Boolean(organizationId));
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const employeeNameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
 
   const requestsQueryKey = ["requests", organizationId, appliedFilters, page];
@@ -116,6 +113,8 @@ export function RequestListPage() {
     register,
     handleSubmit,
     reset,
+    setValue,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<CreateRequestFormValues>({
     resolver: zodResolver(createRequestSchema),
@@ -142,6 +141,7 @@ export function RequestListPage() {
         csrfToken,
       );
       reset();
+      setNewCustomerName("");
       setIsCreateOpen(false);
       await queryClient.invalidateQueries({ queryKey: ["requests", organizationId] });
     } catch (submitError) {
@@ -176,16 +176,18 @@ export function RequestListPage() {
               <form className="flex flex-col gap-4" onSubmit={handleSubmit(onCreate)} noValidate>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="new-customer">Customer</Label>
-                  <Select id="new-customer" aria-invalid={errors.customer_id ? "true" : "false"} {...register("customer_id")}>
-                    <option value="">Select a customer…</option>
-                    {(customersData?.customers ?? [])
-                      .filter((customer) => customer.status === "active")
-                      .map((customer) => (
-                        <option key={customer.id} value={customer.id}>
-                          {customer.name}
-                        </option>
-                      ))}
-                  </Select>
+                  <CustomerCombobox
+                    organizationId={organizationId}
+                    id="new-customer"
+                    status="active"
+                    value={watch("customer_id")}
+                    selectedName={newCustomerName}
+                    invalid={Boolean(errors.customer_id)}
+                    onChange={(customerId, customerName) => {
+                      setNewCustomerName(customerName);
+                      setValue("customer_id", customerId, { shouldValidate: Boolean(errors.customer_id) });
+                    }}
+                  />
                   {errors.customer_id && <p className="text-sm text-destructive">{errors.customer_id.message}</p>}
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -263,21 +265,17 @@ export function RequestListPage() {
               ))}
             </Select>
           </div>
-          {canSeeCustomers && customersData && customersData.customers.length > 0 && (
-            <div className="flex flex-col gap-1.5">
+          {canSeeCustomers && (
+            <div className="flex min-w-[220px] flex-col gap-1.5">
               <Label htmlFor="customer-filter">Customer</Label>
-              <Select
+              <CustomerCombobox
+                organizationId={organizationId}
                 id="customer-filter"
                 value={draftFilters.customerId}
-                onChange={(event) => setDraftFilters((prev) => ({ ...prev, customerId: event.target.value }))}
-              >
-                <option value="">Any customer</option>
-                {customersData.customers.map((customer) => (
-                  <option key={customer.id} value={customer.id}>
-                    {customer.name}
-                  </option>
-                ))}
-              </Select>
+                selectedName={draftFilters.customerName}
+                placeholder="Any customer"
+                onChange={(customerId, customerName) => setDraftFilters((prev) => ({ ...prev, customerId, customerName }))}
+              />
             </div>
           )}
           {canManage && employeesForNames && (
@@ -354,7 +352,7 @@ export function RequestListPage() {
                         {request.title}
                       </Link>
                     </td>
-                    {canSeeCustomers && <td className="px-4 py-2">{customerNameById.get(request.customer_id) ?? "—"}</td>}
+                    {canSeeCustomers && <td className="px-4 py-2">{request.customer_name ?? "—"}</td>}
                     <td className="px-4 py-2">{STATUS_OPTIONS.find((o) => o.value === request.status)?.label}</td>
                     <td className="px-4 py-2">{PRIORITY_OPTIONS.find((o) => o.value === request.priority)?.label}</td>
                     <td className="px-4 py-2">

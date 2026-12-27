@@ -7,6 +7,8 @@ export interface CustomerRequestPublic {
   id: string;
   organization_id: string;
   customer_id: string;
+  /** F-02: the customer's name, so lists needn't look it up. */
+  customer_name: string | null;
   title: string;
   description: string | null;
   category: string | null;

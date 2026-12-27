@@ -4,11 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 
 import { ApiError } from "@/api/client";
-import { listTasks } from "@/api/tasks";
+import { getTaskCalendar, type TaskCalendarDay } from "@/api/tasks";
 import { Button } from "@/components/ui/button";
 import { TasksNav } from "@/components/TasksNav";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { CreateTaskDialog } from "@/features/tasks/CreateTaskDialog";
+import { DayTasksDialog } from "@/features/tasks/DayTasksDialog";
 import { EditTaskDialog } from "@/features/tasks/EditTaskDialog";
 import { STATUS_LABELS } from "@/features/tasks/constants";
 import { canManageTasks } from "@/features/tasks/permissions";
@@ -60,6 +61,8 @@ export function TaskCalendarPage() {
   const [monthStart, setMonthStart] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [createDialogDay, setCreateDialogDay] = useState<string | null>(null);
   const [openTask, setOpenTask] = useState<TaskPublic | null>(null);
+  // F-02: the day whose full task list is open ("+N more").
+  const [openDay, setOpenDay] = useState<TaskCalendarDay | null>(null);
 
   const days = monthGridDays(monthStart);
   const rangeFrom = toIsoDate(days[0]);
@@ -67,17 +70,30 @@ export function TaskCalendarPage() {
 
   const { data, isPending, isError, error } = useQuery({
     queryKey: ["tasks-calendar", organizationId, rangeFrom, rangeTo],
-    queryFn: () => listTasks(organizationId, { dueDateFrom: rangeFrom, dueDateTo: rangeTo, perPage: 100 }),
+    // F-02: per-day counts plus the first few tasks of each day, so a
+    // busy month never silently drops tasks (the old first-100 load did).
+    queryFn: () => getTaskCalendar(organizationId, rangeFrom, rangeTo),
     enabled: Boolean(organizationId),
   });
 
-  const tasksByDay = new Map<string, TaskPublic[]>();
-  for (const task of data?.tasks ?? []) {
-    if (!task.due_date) continue;
-    const list = tasksByDay.get(task.due_date) ?? [];
-    list.push(task);
-    tasksByDay.set(task.due_date, list);
-  }
+  const calendarByDay = new Map<string, TaskCalendarDay>((data ?? []).map((day) => [day.date, day]));
+  const moreButton = (day: TaskCalendarDay, className: string) => {
+    const hidden = day.total - day.tasks.length;
+    if (hidden <= 0) return null;
+    return (
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpenDay(day);
+        }}
+        className={`cursor-pointer text-left font-medium text-primary hover:underline ${className}`}
+        aria-label={`Show all ${day.total} tasks due ${day.date}`}
+      >
+        +{hidden} more
+      </button>
+    );
+  };
 
   const monthLabel = monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   // On phones seven columns leave no room for task names: cells show a
@@ -89,9 +105,7 @@ export function TaskCalendarPage() {
       : task.status === "completed"
         ? "bg-success/15 text-success"
         : "bg-primary/10 text-primary";
-  const monthTasks = [...tasksByDay.entries()]
-    .filter(([iso]) => iso.slice(0, 7) === toIsoDate(monthStart).slice(0, 7))
-    .sort(([a], [b]) => a.localeCompare(b));
+  const monthDays = (data ?? []).filter((day) => day.date.slice(0, 7) === toIsoDate(monthStart).slice(0, 7));
 
   return (
     <div className="px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
@@ -139,7 +153,8 @@ export function TaskCalendarPage() {
             {days.map((day) => {
               const iso = toIsoDate(day);
               const inMonth = day.getMonth() === monthStart.getMonth();
-              const dayTasks = tasksByDay.get(iso) ?? [];
+              const calendarDay = calendarByDay.get(iso);
+              const dayTasks = calendarDay?.tasks ?? [];
               return (
                 <div
                   key={iso}
@@ -168,14 +183,17 @@ export function TaskCalendarPage() {
                       </button>
                     )}
                   </div>
-                  {isPhone && dayTasks.length > 0 && (
-                    <div className="flex flex-wrap gap-0.5" aria-hidden="true">
-                      {dayTasks.slice(0, 4).map((task) => (
+                  {isPhone && calendarDay && (
+                    <div className="flex flex-wrap items-center gap-0.5" aria-hidden="true">
+                      {dayTasks.map((task) => (
                         <span
                           key={task.id}
                           className={`h-1.5 w-1.5 rounded-full ${task.status === "completed" ? "bg-success" : task.status === "cancelled" ? "bg-muted-foreground/50" : "bg-primary"}`}
                         />
                       ))}
+                      {calendarDay.total > dayTasks.length && (
+                        <span className="text-[10px] leading-none text-foreground/60">+{calendarDay.total - dayTasks.length}</span>
+                      )}
                     </div>
                   )}
                   {!isPhone && dayTasks.map((task) => (
@@ -192,6 +210,7 @@ export function TaskCalendarPage() {
                       {task.title}
                     </button>
                   ))}
+                  {!isPhone && calendarDay && moreButton(calendarDay, "px-1 text-xs")}
                 </div>
               );
             })}
@@ -200,14 +219,14 @@ export function TaskCalendarPage() {
 
         {!isPending && !isError && isPhone && (
           <section aria-label={`Tasks in ${monthLabel}`} className="flex flex-col gap-4">
-            {monthTasks.length === 0 && <p className="text-sm text-muted-foreground">No tasks due this month.</p>}
-            {monthTasks.map(([iso, list]) => (
-              <div key={iso}>
+            {monthDays.length === 0 && <p className="text-sm text-muted-foreground">No tasks due this month.</p>}
+            {monthDays.map((day) => (
+              <div key={day.date}>
                 <h3 className="mb-2 text-sm font-semibold text-foreground/75">
-                  {new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
+                  {new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
                 </h3>
                 <ul className="flex flex-col gap-1.5">
-                  {list.map((task) => (
+                  {day.tasks.map((task) => (
                     <li key={task.id}>
                       <button
                         type="button"
@@ -220,6 +239,7 @@ export function TaskCalendarPage() {
                     </li>
                   ))}
                 </ul>
+                {moreButton(day, "mt-1.5 px-3 text-sm")}
               </div>
             ))}
           </section>
@@ -232,6 +252,17 @@ export function TaskCalendarPage() {
             defaultDueDate={createDialogDay ?? undefined}
           />
         )}
+
+        <DayTasksDialog
+          organizationId={organizationId}
+          day={openDay?.date ?? null}
+          total={openDay?.total ?? 0}
+          onClose={() => setOpenDay(null)}
+          onOpenTask={(task) => {
+            setOpenDay(null);
+            setOpenTask(task);
+          }}
+        />
 
         <EditTaskDialog task={openTask} onOpenChange={(nextOpen) => !nextOpen && setOpenTask(null)} />
       </div>

@@ -36,6 +36,7 @@ const SAMPLE_REQUEST: CustomerRequestPublic = {
   id: "r1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   title: "Can't log in",
   description: null,
   category: null,
@@ -142,7 +143,9 @@ describe("RequestListPage", () => {
     // The form opens in a dialog, on top of the filter bar (which has its
     // own "Customer" select) - so look inside the dialog.
     const dialog = await screen.findByRole("dialog");
-    await user.selectOptions(within(dialog).getByLabelText("Customer"), "c1");
+    // F-02: the customer picker is a server-searched combobox.
+    await user.click(within(dialog).getByRole("combobox", { name: "Customer" }));
+    await user.click(await within(dialog).findByRole("option", { name: "Jane Customer" }));
     await user.type(within(dialog).getByLabelText("Title"), "New request");
     await user.click(within(dialog).getByRole("button", { name: "Create request" }));
 

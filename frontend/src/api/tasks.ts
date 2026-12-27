@@ -42,6 +42,23 @@ export async function listTasks(organizationId: string, filters: ListTasksFilter
   return { tasks: data, meta };
 }
 
+/** F-02: one day of the task calendar - every task due that day is
+ * counted in `total`; `tasks` is only the first few (most urgent first). */
+export interface TaskCalendarDay {
+  date: string;
+  total: number;
+  tasks: TaskPublic[];
+}
+
+export async function getTaskCalendar(
+  organizationId: string,
+  dueDateFrom: string,
+  dueDateTo: string,
+): Promise<TaskCalendarDay[]> {
+  const params = new URLSearchParams({ due_date_from: dueDateFrom, due_date_to: dueDateTo });
+  return apiFetch<TaskCalendarDay[]>(`/organizations/${organizationId}/tasks/calendar?${params.toString()}`);
+}
+
 export function getTask(organizationId: string, taskId: string): Promise<TaskPublic> {
   return apiFetch<TaskPublic>(`/organizations/${organizationId}/tasks/${taskId}`);
 }

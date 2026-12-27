@@ -5,7 +5,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { listCustomers } from "@/api/customers";
 import { createInvoice, getInvoice, listInvoiceLineItems, updateInvoice } from "@/api/invoices";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
+import { CustomerCombobox } from "@/features/customers/CustomerCombobox";
 import { formatMoney, previewInvoiceTotals } from "@/features/invoices/calculations";
 import { DISCOUNT_TYPE_OPTIONS } from "@/features/invoices/constants";
 import { canEditInvoice } from "@/features/invoices/permissions";
@@ -36,11 +36,9 @@ export function InvoiceFormPage() {
 
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const { data: customersData } = useQuery({
-    queryKey: ["customers-for-invoice-form", organizationId],
-    queryFn: () => listCustomers(organizationId, { perPage: 100, status: "active" }),
-    enabled: Boolean(organizationId),
-  });
+  // F-02: the customer picker searches every active customer on the
+  // server; this is only the chosen customer's name, for the box.
+  const [customerName, setCustomerName] = useState("");
 
   const { data: existingInvoice, isPending: isInvoicePending } = useQuery({
     queryKey: ["invoice", organizationId, invoiceId],
@@ -86,6 +84,7 @@ export function InvoiceFormPage() {
   // edit in progress with whatever the server happened to return.
   useEffect(() => {
     if (!isEditing || !existingInvoice || !existingLineItems) return;
+    setCustomerName(existingInvoice.customer_name ?? "");
     form.reset({
       customer_id: existingInvoice.customer_id,
       currency: existingInvoice.currency,
@@ -213,14 +212,18 @@ export function InvoiceFormPage() {
             <div className="flex flex-wrap gap-4">
               <div className="flex min-w-[220px] flex-1 flex-col gap-1.5">
                 <Label htmlFor="customer_id">Customer</Label>
-                <Select id="customer_id" aria-invalid={errors.customer_id ? "true" : "false"} {...register("customer_id")}>
-                  <option value="">Select a customer…</option>
-                  {(customersData?.customers ?? []).map((customer) => (
-                    <option key={customer.id} value={customer.id}>
-                      {customer.name}
-                    </option>
-                  ))}
-                </Select>
+                <CustomerCombobox
+                  organizationId={organizationId}
+                  id="customer_id"
+                  status="active"
+                  value={watch("customer_id")}
+                  selectedName={customerName}
+                  invalid={Boolean(errors.customer_id)}
+                  onChange={(customerId, name) => {
+                    setCustomerName(name);
+                    form.setValue("customer_id", customerId, { shouldValidate: Boolean(errors.customer_id) });
+                  }}
+                />
                 {errors.customer_id && <p className="text-sm text-destructive">{errors.customer_id.message}</p>}
               </div>
               <div className="flex w-28 flex-col gap-1.5">

@@ -19,8 +19,14 @@ const OPEN_REQUEST_STATUSES = new Set(["new", "assigned", "in_progress", "waitin
 // as this person's *currently open* assignments (a real, defensible
 // proxy for how much is on their plate right now) rather than a
 // fabricated response-time metric no endpoint computes.
-export function CustomerSupportDashboard({ organizationId }: { organizationId: string }) {
-  const ownMembershipQuery = useOwnMembershipId(organizationId, true);
+export function CustomerSupportDashboard({
+  organizationId,
+  ownMembershipId: knownMembershipId,
+}: {
+  organizationId: string;
+  ownMembershipId?: string;
+}) {
+  const ownMembershipQuery = useOwnMembershipId(organizationId, true, knownMembershipId);
   const ownMembershipId = ownMembershipQuery.data ?? undefined;
 
   const queueQuery = useQuery({
