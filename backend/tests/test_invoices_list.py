@@ -177,3 +177,26 @@ def test_list_in_an_organization_the_caller_does_not_belong_to_returns_404(clien
     response = client.get(f"/api/v1/organizations/{org['id']}/invoices")
 
     assert response.status_code == 404
+
+
+def test_each_listed_invoice_carries_its_customers_name(client, app):
+    """F-02: the list page used to name customers from the first 100
+    customers it loaded, so invoices for customer 101+ showed "-"."""
+    csrf_token = _register_and_login(client, "owner-names@example.com")
+    org = _create_org(client, csrf_token)
+    with app.app_context():
+        import uuid
+
+        db.session.add_all(
+            [Customer(organization_id=uuid.UUID(org["id"]), name=f"Customer {i:03d}") for i in range(150)]
+        )
+        db.session.commit()
+    late_customer = _make_customer(app, org["id"], name="Customer 151")
+    _create_invoice(client, csrf_token, org["id"], customer_id=late_customer)
+
+    listed = client.get(f"/api/v1/organizations/{org['id']}/invoices").get_json()["data"]
+    invoice_id = listed[0]["id"]
+    detail = client.get(f"/api/v1/organizations/{org['id']}/invoices/{invoice_id}").get_json()["data"]
+
+    assert listed[0]["customer_name"] == "Customer 151"
+    assert detail["customer_name"] == "Customer 151"

@@ -936,6 +936,18 @@ task, `assigned` scope only on a task actually assigned to the caller.
 - No edit or delete endpoint - FD-030's own scope is posting and
   reading comments, not revising or removing them once posted.
 
+**`GET /organizations/{organization_id}/tasks/calendar`** (F-02) - the
+task calendar. Query: `due_date_from` and `due_date_to`, both required,
+at most 42 days apart (one month grid); `422` otherwise. Same
+permission and scope as the task list: an `assigned`-scope caller only
+counts their own tasks. Returns one entry per day that has tasks:
+`{"date", "total", "tasks"}`, where `total` counts every task due that
+day and `tasks` holds only the first `meta.preview_limit` (3), most
+urgent first, then newest. The calendar shows "+N more" from these; the
+full list for a day is the task list with `due_date_from` and
+`due_date_to` set to that day. This replaces the calendar's earlier
+"first 100 tasks of the range", which silently dropped the rest.
+
 **`GET /organizations/{organization_id}/tasks/{task_id}/history` -
 gated by `TASK_VIEW_UPDATE`**, same object-level reach check as
 comments and the single-task view (`full` scope any task, `assigned`
@@ -1054,6 +1066,9 @@ Deliberately does not accept `assignee_membership_id` (FR-020's own
 "assign" is a separate action) or `status` (always starts `new`).
 `creator_membership_id` is always the caller's own membership, never
 accepted from the request body.
+
+Each request carries `customer_name` (F-02) alongside `customer_id`, so a
+list can name the customer without loading the customer list.
 
 **`GET /organizations/{organization_id}/customer-requests`** - search,
 filter, paginate. Filters: `customer_id`, `assignee_membership_id`,
@@ -1213,6 +1228,9 @@ from the client. `discount_value` must be `>= 0`, and `<= 100` when
 `discount_type` is `percentage` (`422 INVALID_DISCOUNT` either way); a
 discount that would drive `total` negative is `422 NEGATIVE_TOTAL`.
 `created_by` is always the caller's own membership.
+
+Each invoice carries `customer_name` (F-02) alongside `customer_id`, so a
+list can name the customer without loading the customer list.
 
 **`GET /organizations/{organization_id}/invoices`** - search, filter,
 paginate. Filters: `customer_id`, `status`, `due_date_from`/`due_date_to`
@@ -2466,6 +2484,7 @@ Authentication section).
 | PATCH | `/api/v1/organizations/{organization_id}/employees/{membership_id}` | Update (and implicitly create) an employee's profile/status | FD-023 |
 | POST | `/api/v1/organizations/{organization_id}/tasks` | Create a task (always unassigned, creator is the caller) | FD-026 |
 | GET | `/api/v1/organizations/{organization_id}/tasks` | Search/filter/paginate the org's tasks (full or assigned-only scope) | FD-026 |
+| GET | `/api/v1/organizations/{organization_id}/tasks/calendar` | Per-day task counts plus a preview of each day, for a range of up to 42 days | F-02 |
 | GET | `/api/v1/organizations/{organization_id}/tasks/{task_id}` | View one task | FD-026 |
 | PATCH | `/api/v1/organizations/{organization_id}/tasks/{task_id}/assign` | Assign/reassign/unassign a task, recording history | FD-027 |
 | PATCH | `/api/v1/organizations/{organization_id}/tasks/{task_id}/status` | Move a task through its status workflow, recording history | FD-028 |

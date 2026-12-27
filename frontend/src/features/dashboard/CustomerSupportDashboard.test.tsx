@@ -17,6 +17,7 @@ const OPEN_REQUEST: CustomerRequestPublic = {
   id: "r1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   title: "Can't reset password",
   description: null,
   category: null,

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { listDepartments } from "@/api/departments";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { listTasks } from "@/api/tasks";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -66,11 +66,9 @@ export function TaskListView({
     queryFn: () => listDepartments(organizationId),
     enabled: canManage && Boolean(organizationId),
   });
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-task-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: canManage && Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, canManage && Boolean(organizationId));
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const employeeNameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
   const departmentNameById = new Map((departments ?? []).map((d) => [d.id, d.name]));
 

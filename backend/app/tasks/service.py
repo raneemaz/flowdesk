@@ -14,6 +14,8 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import case, func
+
 from app.activity.service import log_activity
 from app.authz.permissions import PermissionScope
 from app.authz.service import check_scope_allows
@@ -181,6 +183,60 @@ def list_tasks(
     total = query.count()
     tasks = query.order_by(Task.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
     return tasks, total
+
+
+_PRIORITY_RANK = case(
+    (Task.priority == TaskPriority.URGENT, 4),
+    (Task.priority == TaskPriority.HIGH, 3),
+    (Task.priority == TaskPriority.MEDIUM, 2),
+    else_=1,
+)
+
+
+def task_calendar(
+    organization_id: uuid.UUID,
+    *,
+    scope: PermissionScope,
+    caller_membership_id: uuid.UUID,
+    due_date_from: date,
+    due_date_to: date,
+    preview_limit: int,
+) -> list[tuple[date, int, list[Task]]]:
+    """F-02: for each day in the range that has tasks, its full count and
+    its first `preview_limit` tasks (most urgent first, then newest).
+
+    Scoped exactly like `list_tasks`: an `assigned`-scope caller only
+    ever counts and sees their own tasks."""
+    base = db.session.query(Task).filter(
+        Task.organization_id == organization_id,
+        Task.due_date >= due_date_from,
+        Task.due_date <= due_date_to,
+    )
+    if scope == PermissionScope.ASSIGNED:
+        base = base.filter(Task.assignee_membership_id == caller_membership_id)
+
+    counts = dict(
+        base.with_entities(Task.due_date, func.count(Task.id)).group_by(Task.due_date).all()
+    )
+
+    position = (
+        func.row_number()
+        .over(partition_by=Task.due_date, order_by=(_PRIORITY_RANK.desc(), Task.created_at.desc(), Task.id))
+        .label("position")
+    )
+    ranked = base.with_entities(Task.id.label("task_id"), position).subquery()
+    preview_tasks = (
+        db.session.query(Task)
+        .join(ranked, ranked.c.task_id == Task.id)
+        .filter(ranked.c.position <= preview_limit)
+        .order_by(Task.due_date, ranked.c.position)
+        .all()
+    )
+    previews: dict[date, list[Task]] = {}
+    for task in preview_tasks:
+        previews.setdefault(task.due_date, []).append(task)
+
+    return [(day, counts[day], previews.get(day, [])) for day in sorted(counts)]
 
 
 def get_task_or_404(organization_id: uuid.UUID, task_id: uuid.UUID) -> Task:

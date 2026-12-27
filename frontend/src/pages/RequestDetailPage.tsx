@@ -17,13 +17,14 @@ import {
   deleteRequestComment,
   updateRequestComment,
 } from "@/api/customerRequests";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { CommentItem } from "@/components/CommentItem";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ShowMoreButton, usePagedList } from "@/lib/usePagedList";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { canManageCustomers } from "@/features/customers/permissions";
@@ -78,24 +79,25 @@ export function RequestDetailPage() {
 
   // Every authenticated member can look up names - EMPLOYEE_DIRECTORY_VIEW
   // never grants `none`, and `name` is present even at `limited` scope.
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-request-detail-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: Boolean(organizationId),
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, Boolean(organizationId));
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const nameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
 
-  const { data: commentsData } = useQuery({
-    queryKey: ["request-comments", organizationId, requestId],
-    queryFn: () => listRequestComments(organizationId, requestId!, 1, 100),
-    enabled: Boolean(organizationId && requestId && request),
-  });
+  // F-02: every comment, a page at a time (not just the first 100).
+  const commentsList = usePagedList(
+    ["request-comments", organizationId, requestId],
+    (page) => listRequestComments(organizationId, requestId!, page, 100).then((r) => ({ items: r.comments, meta: r.meta })),
+    Boolean(organizationId && requestId && request),
+  );
+  const commentsData = commentsList.data ? { comments: commentsList.items } : undefined;
 
-  const { data: historyData } = useQuery({
-    queryKey: ["request-history", organizationId, requestId],
-    queryFn: () => listRequestHistory(organizationId, requestId!, 1, 100),
-    enabled: Boolean(organizationId && requestId && request),
-  });
+  const historyList = usePagedList(
+    ["request-history", organizationId, requestId],
+    (page) => listRequestHistory(organizationId, requestId!, page, 100).then((r) => ({ items: r.entries, meta: r.meta })),
+    Boolean(organizationId && requestId && request),
+  );
+  const historyData = historyList.data ? { entries: historyList.items } : undefined;
 
   const commentForm = useForm<CreateRequestCommentFormValues>({
     resolver: zodResolver(createRequestCommentSchema),
@@ -348,6 +350,7 @@ export function RequestDetailPage() {
                 />
               );
             })}
+            <ShowMoreButton list={commentsList} noun="comments" />
           </div>
           <form className="flex flex-col gap-2" onSubmit={commentForm.handleSubmit(onCommentSubmit)} noValidate>
             <Label htmlFor="comment-body" className="sr-only">
@@ -388,6 +391,7 @@ export function RequestDetailPage() {
               );
             })}
           </ul>
+          <ShowMoreButton list={historyList} noun="history" />
         </div>
       </div>
     </div>

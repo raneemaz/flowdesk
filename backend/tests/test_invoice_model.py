@@ -441,6 +441,7 @@ def test_invoice_to_public_dict_shape(db_session):
         "id": str(invoice.id),
         "organization_id": str(org.id),
         "customer_id": str(customer.id),
+        "customer_name": customer.name,
         "invoice_number": "INV-0001",
         "status": "draft",
         "issue_date": None,

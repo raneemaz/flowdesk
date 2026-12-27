@@ -23,7 +23,16 @@ const AccountantDashboard = lazy(() =>
 // Dispatches to the one dashboard matching spec Section 12.3's own
 // per-role content list - a thin switch, all the real widget logic
 // lives in each role's own component.
-export function RoleDashboard({ role, organizationId }: { role: MembershipRole; organizationId: string }) {
+export function RoleDashboard({
+  role,
+  organizationId,
+  ownMembershipId,
+}: {
+  role: MembershipRole;
+  organizationId: string;
+  /** The caller's own membership id, when known. */
+  ownMembershipId?: string;
+}) {
   switch (role) {
     case "owner":
       return <OwnerDashboard organizationId={organizationId} />;
@@ -42,6 +51,6 @@ export function RoleDashboard({ role, organizationId }: { role: MembershipRole; 
         </Suspense>
       );
     case "customer_support":
-      return <CustomerSupportDashboard organizationId={organizationId} />;
+      return <CustomerSupportDashboard organizationId={organizationId} ownMembershipId={ownMembershipId} />;
   }
 }

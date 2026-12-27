@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from app.activity.service import log_activity
 from app.errors import APIError
@@ -443,7 +444,13 @@ def list_invoices(
         query = query.filter(Invoice.due_date <= due_date_to)
 
     total = query.count()
-    invoices = query.order_by(Invoice.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
+    invoices = (
+        query.options(selectinload(Invoice.customer))  # F-02: customer_name without N+1
+        .order_by(Invoice.created_at.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .all()
+    )
     return invoices, total
 
 

@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { createDepartment, deactivateDepartment, listDepartments, updateDepartment } from "@/api/departments";
-import { listEmployees } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -44,11 +44,9 @@ export function DepartmentsPage() {
   // (docs/API.md) - resolved to a display name here via the directory
   // this viewer already has full access to, rather than showing a
   // bare UUID in the table.
-  const { data: employeesForNames } = useQuery({
-    queryKey: ["employees-for-manager-names", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: Boolean(organizationId) && canManage,
-  });
+  // F-02: the whole directory, not the first 100.
+  const employeesForNamesDirectory = useEmployeeDirectory(organizationId, Boolean(organizationId) && canManage);
+  const employeesForNames = employeesForNamesDirectory.data ? { employees: employeesForNamesDirectory.employees } : undefined;
   const managerNameById = new Map((employeesForNames?.employees ?? []).map((e) => [e.membership_id, e.name]));
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: departmentsQueryKey });

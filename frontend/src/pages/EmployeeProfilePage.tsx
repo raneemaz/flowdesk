@@ -6,7 +6,8 @@ import { Link, useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { listDepartments } from "@/api/departments";
-import { getEmployee, listEmployees, updateEmployeeProfile } from "@/api/employees";
+import { getEmployee, updateEmployeeProfile } from "@/api/employees";
+import { useEmployeeDirectory } from "@/features/employees/useEmployeeDirectory";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -49,11 +50,9 @@ export function EmployeeProfilePage() {
     queryFn: () => listDepartments(organizationId),
     enabled: canEdit,
   });
-  const { data: managerOptions } = useQuery({
-    queryKey: ["employees-for-manager-picker", organizationId],
-    queryFn: () => listEmployees(organizationId, { perPage: 100 }),
-    enabled: canEdit,
-  });
+  // F-02: the whole directory, not the first 100.
+  const managerOptionsDirectory = useEmployeeDirectory(organizationId, canEdit);
+  const managerOptions = managerOptionsDirectory.data ? { employees: managerOptionsDirectory.employees } : undefined;
 
   const {
     register,

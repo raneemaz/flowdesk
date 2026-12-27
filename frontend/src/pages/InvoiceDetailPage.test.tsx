@@ -51,6 +51,7 @@ const SENT_INVOICE: InvoicePublic = {
   id: "inv-1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   invoice_number: "INV-0001",
   status: "sent",
   issue_date: "2026-01-01",

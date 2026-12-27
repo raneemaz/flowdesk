@@ -54,6 +54,19 @@ function task(overrides: Partial<TaskPublic>): TaskPublic {
   };
 }
 
+// Groups tasks into calendar days the way the API does (all shown).
+function calendarOf(tasks: TaskPublic[]): tasksApi.TaskCalendarDay[] {
+  const byDay = new Map<string, TaskPublic[]>();
+  for (const t of tasks) byDay.set(t.due_date!, [...(byDay.get(t.due_date!) ?? []), t]);
+  return [...byDay.entries()].map(([date, list]) => ({ date, total: list.length, tasks: list }));
+}
+
+function isoOfDay(dayOfMonth: number): string {
+  const d = new Date();
+  d.setDate(dayOfMonth);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter([{ path: "/tasks/calendar", element: <TaskCalendarPage /> }], {
@@ -92,10 +105,7 @@ describe("TaskCalendarPage", () => {
     // a grid cell's own iso date, so this assertion is meaningful
     // regardless of the machine's own timezone running the suite.
     const isoDueDate = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, "0")}-${String(dueDate.getDate()).padStart(2, "0")}`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ title: "Quarterly report", due_date: isoDueDate })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ title: "Quarterly report", due_date: isoDueDate })]));
 
     renderPage();
 
@@ -104,10 +114,7 @@ describe("TaskCalendarPage", () => {
 
   it("navigates to the next month and refetches with the new range", async () => {
     mockAuthenticated("owner");
-    const listSpy = vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [],
-      meta: { page: 1, per_page: 100, total: 0, total_pages: 0 },
-    });
+    const listSpy = vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([]));
     const user = userEvent.setup();
 
     renderPage();
@@ -116,18 +123,15 @@ describe("TaskCalendarPage", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
 
     await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
-    const firstRange = listSpy.mock.calls[0][1];
-    const secondRange = listSpy.mock.calls[1][1];
-    expect(secondRange?.dueDateFrom).not.toBe(firstRange?.dueDateFrom);
+    const firstFrom = listSpy.mock.calls[0][1];
+    const secondFrom = listSpy.mock.calls[1][1];
+    expect(secondFrom).not.toBe(firstFrom);
   });
 
   it("creates a task for the clicked day via the dialog", async () => {
     mockAuthenticated("owner");
     sessionStorage.setItem("flowdesk:csrf_token", "csrf-abc");
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [],
-      meta: { page: 1, per_page: 100, total: 0, total_pages: 0 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([]));
     vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
     const createSpy = vi.spyOn(tasksApi, "createTask").mockResolvedValue(task({}));
     const user = userEvent.setup();
@@ -159,10 +163,7 @@ describe("TaskCalendarPage", () => {
     const due = new Date();
     due.setDate(10);
     const iso = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-10`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ id: "t9", title: "Quarterly report", due_date: iso })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ id: "t9", title: "Quarterly report", due_date: iso })]));
     vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
     const updateSpy = vi.spyOn(tasksApi, "updateTask").mockResolvedValue(task({}));
     const user = userEvent.setup();
@@ -192,10 +193,7 @@ describe("TaskCalendarPage", () => {
     const due = new Date();
     due.setDate(12);
     const iso = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-12`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ id: "t7", title: "Old errand", due_date: iso })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ id: "t7", title: "Old errand", due_date: iso })]));
     vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
     const statusSpy = vi.spyOn(tasksApi, "updateTaskStatus").mockResolvedValue(task({ status: "cancelled" }));
     const user = userEvent.setup();
@@ -213,10 +211,7 @@ describe("TaskCalendarPage", () => {
     const due = new Date();
     due.setDate(9);
     const iso = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-09`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ id: "t5", title: "Wrong entry", due_date: iso })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ id: "t5", title: "Wrong entry", due_date: iso })]));
     vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
     const deleteSpy = vi.spyOn(tasksApi, "deleteTask").mockResolvedValue(null);
     const user = userEvent.setup();
@@ -241,10 +236,7 @@ describe("TaskCalendarPage", () => {
     const due = new Date();
     due.setDate(11);
     const iso = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-11`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ id: "t11", title: "Phone agenda task", due_date: iso })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ id: "t11", title: "Phone agenda task", due_date: iso })]));
     vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
     const user = userEvent.setup();
 
@@ -265,10 +257,7 @@ describe("TaskCalendarPage", () => {
     const due = new Date();
     due.setDate(8);
     const iso = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-08`;
-    vi.spyOn(tasksApi, "listTasks").mockResolvedValue({
-      tasks: [task({ id: "t3", title: "My errand", due_date: iso })],
-      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
-    });
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue(calendarOf([task({ id: "t3", title: "My errand", due_date: iso })]));
     const statusSpy = vi.spyOn(tasksApi, "updateTaskStatus").mockResolvedValue(task({ status: "in_progress" }));
     const user = userEvent.setup();
 
@@ -282,5 +271,49 @@ describe("TaskCalendarPage", () => {
     await user.click(await screen.findByRole("button", { name: "In Progress" }));
 
     await waitFor(() => expect(statusSpy).toHaveBeenCalledWith("org-1", "t3", "in_progress", "csrf-abc"));
+  });
+  it("says how many tasks a busy day hides and lists them all on request (F-02)", async () => {
+    mockAuthenticated("owner");
+    const iso = isoOfDay(15);
+    const preview = [1, 2, 3].map((n) => task({ id: `p${n}`, title: `Preview task ${n}`, due_date: iso }));
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue([{ date: iso, total: 150, tasks: preview }]);
+    const listSpy = vi.spyOn(tasksApi, "listTasks").mockImplementation(async (_org, filters) => {
+      const page = filters?.page ?? 1;
+      const tasks = Array.from({ length: 50 }, (_, i) =>
+        task({ id: `d${page}-${i}`, title: `Day task ${(page - 1) * 50 + i + 1}`, due_date: iso }),
+      );
+      return { tasks, meta: { page, per_page: 50, total: 150, total_pages: 3 } };
+    });
+    const user = userEvent.setup();
+
+    renderPage();
+
+    expect(await screen.findByText("Preview task 1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: `Show all 150 tasks due ${iso}` }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Day task 1")).toBeInTheDocument();
+    expect(within(dialog).getByText("150 tasks, showing 50")).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledWith("org-1", expect.objectContaining({ dueDateFrom: iso, dueDateTo: iso, page: 1 }));
+
+    await user.click(within(dialog).getByRole("button", { name: "Show more" }));
+    expect(await within(dialog).findByText("Day task 100")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Show more" }));
+    expect(await within(dialog).findByText("Day task 150")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(within(dialog).getByText("150 tasks")).toBeInTheDocument();
+  });
+
+  it("shows no +more link when every task of the day is already shown (F-02)", async () => {
+    mockAuthenticated("owner");
+    const iso = isoOfDay(10);
+    vi.spyOn(tasksApi, "getTaskCalendar").mockResolvedValue([
+      { date: iso, total: 2, tasks: [task({ id: "a", title: "A", due_date: iso }), task({ id: "b", title: "B", due_date: iso })] },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText("A")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Show all/ })).not.toBeInTheDocument();
   });
 });

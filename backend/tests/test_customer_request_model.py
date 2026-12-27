@@ -448,6 +448,7 @@ def test_customer_request_to_public_dict_shape(db_session):
         "id": str(request.id),
         "organization_id": str(org.id),
         "customer_id": str(customer.id),
+        "customer_name": customer.name,
         "title": "Can't log in",
         "description": None,
         "category": None,

@@ -279,3 +279,21 @@ def test_rejects_an_inverted_due_date_range(client):
     response = _list_requests(client, org["id"], due_date_from="2026-06-01", due_date_to="2026-01-01")
 
     assert response.status_code == 422
+
+
+def test_each_listed_request_carries_its_customers_name(client, app):
+    """F-02: the list page used to name customers from the first 100
+    customers it loaded."""
+    csrf_token = _register_and_login(client, "owner-names@example.com")
+    org = _create_org(client, csrf_token)
+    with app.app_context():
+        user = db.session.query(User).filter_by(email="owner-names@example.com").one()
+        owner_membership_id = str(
+            db.session.query(Membership).filter_by(user_id=user.id, organization_id=org["id"]).one().id
+        )
+    customer_id = _make_customer(app, org["id"], name="Café Lumière")
+    _make_request(app, org["id"], customer_id, owner_membership_id, title="Request A")
+
+    listed = _list_requests(client, org["id"]).get_json()["data"]
+
+    assert listed[0]["customer_name"] == "Café Lumière"

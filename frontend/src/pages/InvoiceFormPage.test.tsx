@@ -49,6 +49,7 @@ const DRAFT_INVOICE: InvoicePublic = {
   id: "inv-1",
   organization_id: "org-1",
   customer_id: "c1",
+  customer_name: "Jane Customer",
   invoice_number: "INV-0001",
   status: "draft",
   issue_date: null,
@@ -129,8 +130,9 @@ describe("InvoiceFormPage - create", () => {
     const user = userEvent.setup();
 
     renderPage("/invoices/new");
-    await screen.findByRole("option", { name: "Jane Customer" });
-    await user.selectOptions(screen.getByLabelText("Customer"), "c1");
+    // F-02: the customer picker is a server-searched combobox.
+    await user.click(screen.getByRole("combobox", { name: "Customer" }));
+    await user.click(await screen.findByRole("option", { name: "Jane Customer" }));
     await user.click(screen.getByRole("button", { name: "+ Add line" }));
     await user.type(screen.getByLabelText("Description"), "Widget");
     await user.clear(screen.getByLabelText("Unit price"));
@@ -181,8 +183,9 @@ describe("InvoiceFormPage - create", () => {
     const user = userEvent.setup();
 
     renderPage("/invoices/new");
-    await screen.findByRole("option", { name: "Jane Customer" });
-    await user.selectOptions(screen.getByLabelText("Customer"), "c1");
+    // F-02: the customer picker is a server-searched combobox.
+    await user.click(screen.getByRole("combobox", { name: "Customer" }));
+    await user.click(await screen.findByRole("option", { name: "Jane Customer" }));
     await user.type(screen.getByLabelText("Issue date (optional)"), "2026-03-10");
     expect(screen.getByLabelText("Due date (optional)")).toHaveAttribute("min", "2026-03-10");
     await user.click(screen.getByRole("button", { name: "Create invoice" }));
@@ -246,6 +249,8 @@ describe("InvoiceFormPage - edit", () => {
 
     expect(await screen.findByDisplayValue("Widget")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Edit invoice" })).toBeInTheDocument();
+    // F-02: the chosen customer shows by name even though no customer list was loaded.
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Customer" })).toHaveValue("Jane Customer"));
   });
 
   it("submits an update via PATCH", async () => {

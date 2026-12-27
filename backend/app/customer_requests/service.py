@@ -21,6 +21,8 @@ Task-style subset of transitions an assignee may trigger themselves.
 import uuid
 from datetime import date
 
+from sqlalchemy.orm import selectinload
+
 from app.activity.service import log_activity
 from app.authz.permissions import PermissionScope
 from app.authz.service import check_scope_allows
@@ -174,7 +176,13 @@ def list_requests(
     )
 
     total = query.count()
-    requests = query.order_by(CustomerRequest.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
+    requests = (
+        query.options(selectinload(CustomerRequest.customer))  # F-02: customer_name without N+1
+        .order_by(CustomerRequest.created_at.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .all()
+    )
     return requests, total
 
 
