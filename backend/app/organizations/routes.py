@@ -7,7 +7,8 @@ from app.authz.permissions import Permission
 from app.authz.service import get_active_membership_or_404
 from app.errors import APIError, validation_error_details
 from app.extensions import current_user_key, db, limiter
-from app.models import OrganizationLogo
+from app.employees.service import open_assignment_counts
+from app.models import MembershipStatus, OrganizationLogo
 from app.organizations.logo import (
     logo_too_large_message,
     max_logo_bytes,
@@ -188,4 +189,7 @@ def get_members(organization_id):
 def patch_member(organization_id, membership_id):
     data = _validated(UpdateMemberRequest, request.get_json(silent=True))
     member = update_member(g.current_membership, membership_id, data.role, data.status)
-    return jsonify({"success": True, "message": "Member updated", "data": serialize_member(member)}), 200
+    data_out = serialize_member(member)
+    if member.status != MembershipStatus.ACTIVE:
+        data_out["open_assignments"] = open_assignment_counts(organization_id, member.id)
+    return jsonify({"success": True, "message": "Member updated", "data": data_out}), 200

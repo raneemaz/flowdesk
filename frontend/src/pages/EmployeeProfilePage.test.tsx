@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -139,6 +139,38 @@ describe("EmployeeProfilePage", () => {
       ),
     );
     expect(await screen.findByText("Profile updated.")).toBeInTheDocument();
+  });
+
+  it("after setting someone inactive, names their open work and links to it", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(employeesApi, "getEmployee").mockResolvedValue(EMPLOYEE_FULL);
+    vi.spyOn(departmentsApi, "listDepartments").mockResolvedValue([]);
+    vi.spyOn(employeesApi, "listEmployees").mockResolvedValue({
+      employees: [EMPLOYEE_FULL],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+    vi.spyOn(employeesApi, "updateEmployeeProfile").mockResolvedValue({
+      id: "p1",
+      organization_id: "org-1",
+      membership_id: "m2",
+      department_id: null,
+      manager_membership_id: null,
+      job_title: null,
+      status: "inactive",
+      created_at: "now",
+      open_assignments: { open_tasks: 1, open_requests: 0 },
+    });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Edit profile" }));
+    await user.selectOptions(screen.getByLabelText("Employment status"), "Inactive");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("Bea still has 1 open task.");
+    expect(within(notice).getByRole("link", { name: "Review their tasks" })).toHaveAttribute("href", "/tasks?assignee=m2");
+    expect(within(notice).queryByRole("link", { name: "Review their requests" })).not.toBeInTheDocument();
   });
 
   it("lets a Manager edit an Accountant's profile without the employment status", async () => {

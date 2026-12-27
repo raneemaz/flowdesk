@@ -906,7 +906,7 @@ history and survives its actor's membership.
 Fields per spec Section 10.1's Notification entity and FR-038/FR-039.
 FD-048 built the model, migration, and read/mark-read endpoints; FD-049
 wires `create_notification()`/`create_notifications_for_roles()` into
-5 of FR-038's 7 named triggers:
+FR-038's event triggers:
 
 - `task_assigned` (`app.tasks.service.assign_task`) - the new assignee, on a real (non-idempotent) assignment, excluding self-assignment
 - `task_comment_added` (`app.tasks.service.create_task_comment`) - the task's assignee, if set and not the comment's own author
@@ -915,9 +915,26 @@ wires `create_notification()`/`create_notifications_for_roles()` into
 - `request_comment_added` (`app.customer_requests.service.create_request_comment`) - the request's assignee, same shape as `task_comment_added`
 - `invoice_paid` (`app.payments.service.record_payment`, via `create_notifications_for_roles`) - every active Owner/Accountant in the organization (FR-038's own "(authorized users)", matching `INVOICE_PAYMENT_MANAGE`/`FINANCIAL_REPORTS_VIEW`'s existing Owner+Accountant-only grant), excluding whoever recorded the payment - fired only when the invoice reaches `paid` (fully settled), never on a partial payment
 
-**Two named triggers are deliberately not wired, each a structural gap:**
-- **"invitation received"** - `recipient_membership_id` is required, but an invitee has no `Membership` row until they accept; there's no valid recipient to attach this to yet. FD-016's `create_invitation` already sends a best-effort email regardless (FR-039's "in-app first; email is a later extension" already has a fallback here).
-- **"deadline approaching/overdue"** - time-based, not event-based (this task's own title), and no scheduled-job infrastructure exists in this codebase yet (Section 14 introduces Celery+Redis only at FD-059); FD-049's own dependency list names no scheduler task.
+**Scheduled reminders (F-07)**, sent by the hourly `send_daily_reminders`
+Beat task (`app.reminders.service`), each organization at or after 08:00
+its own time:
+
+- `task_due_soon` - a task due today or tomorrow, not completed or cancelled - its assignee, or its creator while unassigned
+- `task_overdue` - a task past its due date (overdue items within the last 7 days), same recipients
+- `invoice_overdue` - an invoice in the `overdue` status (after the usual overdue refresh) - every active Owner/Accountant
+
+Only active members are notified. Each reminder carries a `dedupe_key`
+(`<type>:<entity id>:<due date>`), and a partial unique index on
+(`recipient_membership_id`, `dedupe_key`) makes a repeat insert a no-op,
+so hourly runs, retries and overlapping sweeps never duplicate one.
+
+**"Invitation received"** isn't a notification row: `recipient_membership_id`
+is required and an invitee has no membership in the inviting
+organization until they accept. An existing user sees the invitation in
+the app instead, in the home page's pending-invitations panel
+(`GET /invitations/mine`), alongside FD-016's best-effort email.
+Invitation expiry needs no job either: `status` is derived from
+`expires_at` whenever it's read.
 
 **"No duplicate delivery"** (the Epic's own acceptance criterion) is
 satisfied by never notifying unless the call site's pre-existing
@@ -939,6 +956,7 @@ No trigger ever notifies the actor about their own action.
 | `body` | text | required |
 | `entity_type` | varchar(50), indexed | plain string, same polymorphic-reference category as `activity_logs.entity_type` |
 | `entity_id` | UUID, indexed | **no foreign key** - same reasoning as `activity_logs.entity_id` |
+| `dedupe_key` | varchar(200), nullable | F-07: names a scheduled reminder; `NULL` for event notifications. Partial unique index `uq_notifications_recipient_dedupe_key` on (`recipient_membership_id`, `dedupe_key`) `WHERE dedupe_key IS NOT NULL`. Not in the public shape |
 | `read_at` | timestamptz, nullable, indexed | unread = `NULL` - same "nullable timestamp as a state flag" idiom as `invitations.accepted_at`/`cancelled_at`, rather than a separate boolean that could drift out of sync |
 | `created_at`, `updated_at` | timestamptz | standard `TimestampMixin`, **not** the append-only treatment `activity_logs`/`task_histories` use - marking a notification read is a real update to the row, not a new historical fact. `updated_at` exists as a column but, like `invitations`, isn't surfaced in `to_public_dict()` since the spec's own field list for this entity doesn't include it |
 

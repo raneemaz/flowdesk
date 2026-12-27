@@ -149,6 +149,10 @@ def create_app(config_name=None):
 
     register_error_handlers(app)
     register_blueprints(app)
+
+    from app.demo.cli import register_cli
+
+    register_cli(app)
     app.after_request(_security_headers)
 
     return app

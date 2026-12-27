@@ -1271,6 +1271,8 @@ paths:
                           role: { type: string, enum: [owner, manager, employee, accountant, customer_support] }
                           status: { type: string, enum: [active, inactive, suspended] }
                           joined_at: { type: string, format: date-time }
+                          open_assignments:
+                            $ref: "#/components/schemas/OpenAssignments"
         "401":
           description: Not authenticated
           content:
@@ -2059,7 +2061,11 @@ paths:
               $ref: "#/components/schemas/UpdateEmployeeProfileRequest"
       responses:
         "200":
-          description: The updated (or newly created) EmployeeProfile
+          description: >
+            The updated (or newly created) EmployeeProfile. When the
+            resulting status isn't active, `open_assignments` reports the
+            open tasks and requests still assigned to this member, for
+            reassignment; nothing is reassigned automatically.
           content:
             application/json:
               schema:
@@ -2068,7 +2074,12 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/EmployeeProfilePublic"
+                        allOf:
+                          - $ref: "#/components/schemas/EmployeeProfilePublic"
+                          - type: object
+                            properties:
+                              open_assignments:
+                                $ref: "#/components/schemas/OpenAssignments"
         "400":
           description: Request body is not valid JSON
           content:
@@ -6283,6 +6294,17 @@ components:
           type: string
           format: date-time
 
+    OpenAssignments:
+      type: object
+      description: >
+        Open work still assigned to a member who is no longer active:
+        tasks not completed or cancelled, and requests not resolved or
+        closed. Returned only when the member's resulting status isn't
+        active.
+      required: [open_tasks, open_requests]
+      properties:
+        open_tasks: { type: integer, minimum: 0 }
+        open_requests: { type: integer, minimum: 0 }
     EmployeeProfilePublic:
       type: object
       description: >

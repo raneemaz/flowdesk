@@ -768,4 +768,148 @@ Production verification isn't possible from here: there's no staging environment
 | F-19 CI scope and e2e isolation | FIXED BUT NOT FULLY VERIFIED (workflow runs only after a push) |
 | New: vulnerable Flask and python-dotenv pins | FIXED AND VERIFIED (upgraded; full suite passed) |
 
-The main checkout's shared `backend/.venv` still has Flask 3.0.3. Run `pip install -r requirements.txt` there after merging. All verification is local. Nothing in Stage 6 is committed yet.
+The main checkout's shared `backend/.venv` still has Flask 3.0.3. Run `pip install -r requirements.txt` there after merging. All verification is local. Stage 6 was committed to `security/apply-patches` as `b5cbe5a` on 2026-12-27, with the owner's approval.
+
+## Stage 7: specification gaps (F-14, member deactivation, F-07, F-20)
+
+F-15 isn't in this stage. The plan puts only its policy-wording fix in Stage 8, because the retention and deletion decision (D5) is deferred.
+
+### F-14: Analytics CSV/PDF exports had no button
+
+- **Reproduction:** the four `…/analytics/*/export` routes worked, but nothing in `frontend/src` linked to them, so FR-035 wasn't met in the product.
+- **The audit's 422 on the overview export:** not reproduced. The route answers 422 only when the required `format` parameter is missing, which is the documented behaviour. The new links always send it.
+- **Fix:**
+  - `analyticsExportUrl()` in `src/api/analytics.ts` builds the same period parameters as the JSON calls, plus `format`.
+  - `ExportLinks` renders "Export CSV" and "Export PDF" beside each section's title, as plain `download` links. They're ordinary GETs that send the session cookie, like the existing invoice PDF link.
+  - The links appear only where their section does, so they follow the same role gates, and not while a custom range is half-entered.
+- **Related bug found and fixed:** the page showed "Employee performance" to every role, but the backend serves it only to Owner and Manager (everyone) and Employee (themselves). Accountant and Customer Support got a permission error in that section, and would have got a refused download from the new links.
+  - New `canViewEmployeeAnalytics()` gates the section, its request and its links.
+  - The old comment claiming "every active role can reach" that endpoint was wrong and is corrected.
+- **Tests:** `AnalyticsPage.test.tsx` (+6):
+  - Owner: 8 links with exact URLs.
+  - Manager: 6 links, none for finance.
+  - Employee: only the employee performance pair.
+  - Accountant and Customer Support: no employee performance section, request or link.
+  - A custom range hides the links until both dates are set, then exports that range.
+  - Both role cases were confirmed to fail on the old "every role" rule; 10 of 10 pass on the new one.
+- **Live (preview, Owner, 122 employees and 5,008 invoices):**
+  - All 8 links answered **200** with `text/csv` or `application/pdf` and `attachment; filename="<section>-2026-12-01-to-2026-12-31.<ext>"`. CSVs of 238 B to 5.2 KB; PDFs of 9 to 21 KB in 0.2 to 2.1 s, starting `%PDF-1.7`.
+  - A custom range of 1 to 30 November produced `financial-report-2026-11-01-to-2026-11-30.csv` with one row per currency (USD and EUR, the Stage 1 currency split).
+  - Clicking a link left the page in place. The browser pane doesn't show its downloads, so the file was verified through the same request instead.
+  - **Side note:** the preview's dev server, running since 26 December, first crashed this page with "Invalid hook call" from a second copy of React. Vite's pre-bundled dependencies were stale after `@sentry/react` was installed mid-run. A restart fixed it. This affects only a long-running dev server, not the built app (`vite build` passed).
+- **Status: FIXED AND VERIFIED** (locally)
+
+### Member deactivation left open work assigned with no prompt (audit section 9)
+
+- **Reproduction:**
+  - `update_member` (Settings, "Remove access") and `update_employee_profile` (profile set to inactive or suspended) changed only the status.
+  - Nothing told the person doing it that open tasks or requests were still assigned.
+  - Afterwards the task and request lists showed that person's items with "—" as assignee, which reads as "unassigned", because the employee directory lists active members only. The assignee filter couldn't select them either.
+- **Specification:** FD-023 says inactive employees "keep historical task ownership", so nothing is unassigned automatically. Choosing a new owner stays a person's decision (plan: "No automatic reassignment").
+- **Fix (backend):**
+  - `open_assignment_counts()` counts tasks not completed or cancelled and requests not resolved or closed, the same definitions as the analytics figures.
+  - Both PATCH routes return `open_assignments: {open_tasks, open_requests}` when the member's resulting status isn't active. Documented in `openapi.yaml` (valid) and `API.md`.
+  - Only Owner and Manager can deactivate anyone, and both can see and reassign all tasks and requests, so the counts reveal nothing new.
+- **Fix (frontend):**
+  - `OpenAssignmentsNotice` appears after removing access (Settings) or saving an inactive or suspended profile. For example: "Bea still has 3 open tasks and 1 open request. They stay assigned to Bea until you reassign them." It has "Review their tasks" and "Review their requests" links, shown only when there is something to review.
+  - The task and request lists accept `?assignee=<id>` (anything that isn't an id is ignored). They label an assignee missing from the directory "Removed member" in rows and in the filter, instead of "—".
+- **Tests:**
+  - `tests/test_deactivation_assignments.py` (6):
+    - Counts exclude closed work, other members' work, unassigned work and other organizations' work.
+    - Nothing is reassigned (5 tasks and 4 requests stay).
+    - No counts on restore or a role change.
+    - Inactive and suspended profiles report.
+    - An active profile save doesn't.
+  - Frontend (+7):
+    - Notice text, links and Dismiss.
+    - No notice for zero.
+    - Profile notice without a requests link.
+    - Both lists honour `?assignee=`, show "Removed member", and ignore a malformed id.
+- **Live (preview):**
+  - Removed "Ivan Invitee"'s access in Settings. The notice said he "still has 5925 open tasks", which matches the list by status exactly (2,055 to do + 1,968 in progress + 1,902 under review; 2,001 finished ones excluded). There was no requests link (0 requests).
+  - "Review their tasks" opened `/tasks?assignee=…` with the filter set to "Removed member" and every row labelled "Removed member".
+  - Restored his access afterwards: active again, all 9,926 tasks still assigned to him.
+  - The count then displayed without a separator, so counts now use thousands separators ("5,925").
+- **Limitations:**
+  - Reassignment is one item at a time, with the existing assignee control; there is no bulk reassign.
+  - The linked list shows all of the person's tasks, finished ones included. The list API takes one status at a time, and widening it was left out of this stage.
+- **Status: FIXED AND VERIFIED** (locally)
+
+### F-07: No reminders or overdue notifications (FR-038, spec §14)
+
+- **Reproduction:** the only Beat entry was the weekly AI sweep. `notifications/service.py` called "deadline approaching/overdue" a documented gap, and no code ever created a time-based notification.
+- **Fix:**
+  - `app/reminders/service.py`: an hourly sweep, Beat entry `send-daily-reminders` at minute 5, task `send_daily_reminders`. It goes on the existing `ai_scheduled` queue, which the documented worker already reads, so no deploy change is needed.
+  - Each organization is handled at or after 08:00 in its own timezone; a missed hour is caught up by the next one.
+  - Reminders:
+    - `task_due_soon`: due today or tomorrow.
+    - `task_overdue`: past due, within a 7-day look-back so the first run doesn't flood everyone with months-old items.
+    - Both go to the assignee, or the creator while unassigned.
+    - `invoice_overdue`: stored overdue status and a passed due date, after the same refresh invoice reads apply. Goes to active Owners and Accountants.
+  - Only active members are notified.
+  - Sent once: **additive migration `d7e3a9c41f58`** adds a nullable `notifications.dedupe_key` plus a partial unique index on (recipient, dedupe_key). Inserts use `ON CONFLICT DO NOTHING`, with a key like `task_overdue:<id>:<due date>`, so retries, hourly runs and overlapping sweeps never duplicate a reminder, while a moved deadline gets a fresh one.
+  - One organization's failure is rolled back and logged; the rest carry on.
+  - The migration was applied to `patchtest` and `patchpreview` only, never `public`.
+- **Invitations (no new code):**
+  - "Invitation received" can't be a notification row: its recipient must be a member of the organization, and an invitee isn't one yet. An existing user already sees the invitation in the app, in the home page's pending-invitations panel (`GET /invitations/mine`, covered by `test_invitations_mine.py`), next to the email.
+  - Invitation expiry needs no sweep, because `status` is derived from `expires_at` on every read.
+  - Both are documented in `DATABASE.md` and the notification service's docstring, replacing the old "gap" wording.
+- **Tests:** `tests/test_reminders.py` (10):
+  - Due today and tomorrow (exact titles and bodies).
+  - Overdue within the look-back; closed and undated tasks skipped.
+  - Three sweeps give one reminder each; due-soon then overdue gives exactly one of each.
+  - A moved deadline gives a fresh reminder.
+  - Unassigned work goes to the creator; inactive members get nothing.
+  - Overdue invoices go to Owner and Accountant only (not the Manager), the status is refreshed, and inconsistent overdue-with-future-due-date rows are skipped.
+  - Timezone boundary: Tokyo's tomorrow at 23:30 UTC; Los Angeles skipped before 08:00 local.
+  - Tenant scoping and one failing organization not stopping the others.
+  - Event notifications are unaffected by the index.
+  - Also passed: the notification, Celery and AI-job suites (37).
+- **Live (preview, real Celery worker and Beat, broker on scratch Redis DB 7):**
+  - First run through the broker: 793 reminders in 0.56 s; later runs created 0.
+  - The run exposed a real gap: 151 reminders for invoices stored as `overdue` with future due dates (left by my earlier bulk preview seeding; the app itself can't produce them). I added the passed-due-date guard and its test, and removed those 151 preview rows.
+  - Result: 117 due soon, 468 overdue tasks and 57 overdue invoices. That matches the predicted counts exactly, with no duplicates, no inactive or cross-organization recipients, and invoice reminders only to the Owner (the org has no Accountant).
+  - **Beat fired `send-daily-reminders` on schedule at 15:05:00 UTC**; the worker ran it in 0.34 s and created nothing new.
+  - The Notifications page lists the reminders (badge 20,001 → 20,368), and the first one opens its task (To Do, due 2026-12-24, as the reminder says).
+- **Side finding (probe only):** a hand-built Celery client in my check didn't deliver its messages. The two real senders both delivered: Beat through the app's config, and the web process's `_celery_client`.
+- **Status: FIXED AND VERIFIED** (locally)
+
+### F-20: No seed or demo data (spec §16)
+
+- **Reproduction:** `backend/scripts` held only backup and restore, the app had no CLI commands, and nothing created the §16 dataset.
+- **Fix:** `flask seed-demo` (`app/demo/seed.py`, `app/demo/cli.py`, registered in `create_app`).
+  - It creates the fictional organization "Juniper Street Bakery" with exactly the §16 counts.
+  - Everything goes through the API's own services (task and request transitions, invoice totals, payment caps, D4 payment dates), so balances, histories, activity entries and notifications are consistent.
+  - Randomness comes from a fixed seed, so every run gives the same data.
+  - Refusals happen before anything is written: under the production configuration, and when any demo account already exists (no duplicating, no mixing into a used database).
+  - No password is in the code: `--password` / `DEMO_PASSWORD`, or a random one printed once.
+  - Demo accounts are documented in `docs/DEMO_DATA.md` (the READMEs stay minimal).
+- **Tests:** `tests/test_seed_demo.py` (4):
+  - Exact counts per role and entity, and every task and request status.
+  - Invoice states 3/3/3/4/1/1, with payments that add up (paid = total; partial strictly between).
+  - All emails on the fictional domain and verified.
+  - The documented accountant account signs in.
+  - The production refusal writes nothing; a second run is refused with 1 org and 30 tasks still present; the generated password is shown.
+- **Live (scratch schema `demoseed`):** `flask seed-demo` finished in 4.6 s and listed the 13 accounts; a second run was refused with the "already exist" message.
+  - The production-config attempt stopped at app start-up because production settings (SMTP) are required. The command's own refusal is therefore proven by pytest, not by a live production run.
+- **Deliberate deviation:** §16 says "~50 activity-log records and notifications". The real services record 115 activity entries and 78 notifications for exactly the §16 entities (31 days, 4 actors, 10 recipients). Cutting them down would leave a history that disagrees with the data, so they are kept.
+- **Status: FIXED AND VERIFIED** (locally; never run against production)
+
+### Stage 7 results (2026-12-27, local only)
+
+| Finding | Status |
+| --- | --- |
+| F-14 Export buttons | FIXED AND VERIFIED (locally) |
+| Member deactivation leaves assignments | FIXED AND VERIFIED (locally); no bulk reassign |
+| F-07 Reminders and overdue notifications | FIXED AND VERIFIED (locally); additive migration `d7e3a9c41f58` |
+| F-20 Seed and demo data | FIXED AND VERIFIED (locally); activity and notification counts exceed §16's "~50" on purpose |
+
+| Check | Result |
+| --- | --- |
+| Backend, full suite (`patchtest`) | 1851 passed, 1 skipped (Stage 6: 1831 + 20 new) |
+| Frontend, vitest | 351 passed (Stage 6: 338) |
+| `tsc -b --noEmit` / `vite build` | clean / built |
+| OpenAPI validation | valid |
+| Migration | applied to `patchtest` and `patchpreview` only; production needs `flask db upgrade` before the new code runs |
+
+Not done in this stage: no production or staging run, and no commit (awaiting approval).

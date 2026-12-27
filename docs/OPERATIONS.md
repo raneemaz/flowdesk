@@ -15,14 +15,15 @@ development machine; everything else is the intended procedure.
 | --- | --- | --- |
 | API | `backend/Dockerfile`: gunicorn, 2 workers | the Dockerfile's `CMD` |
 | AI worker | Celery, both AI queues | `celery -A app.celery_app.celery_app worker -Q ai_interactive,ai_scheduled --concurrency=2 --loglevel=info` |
-| Scheduler | Celery Beat: the hourly weekly-report sweep | `celery -A app.celery_app.celery_app beat --loglevel=info` |
+| Scheduler | Celery Beat: the hourly weekly-report sweep and the hourly reminder sweep (both on `ai_scheduled`) | `celery -A app.celery_app.celery_app beat --loglevel=info` |
 | PostgreSQL | Render managed Postgres | |
 | Redis | Render Key Value (Redis-compatible): sessions, rate limits, AI limits, Celery broker | |
 | Frontend | Vercel, root `frontend/`, `npm run build`, output `dist/` | |
 
 - Run **exactly one** Beat. Two would queue every weekly report twice.
   The reports are protected against that (a lock per organization and
-  week), but it wastes work.
+  week), and reminders are sent once per recipient and key, but it
+  wastes work.
 - The worker and Beat use the same Docker image as the API, with the
   start command above, as Render Background Workers.
 - Put the API, worker, Postgres and Redis in the **same region** and

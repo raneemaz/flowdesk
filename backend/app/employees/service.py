@@ -31,6 +31,7 @@ from app.authz.permissions import PermissionScope
 from app.errors import APIError
 from app.extensions import db
 from app.models import (
+    CustomerRequest,
     Department,
     DepartmentStatus,
     EmployeeProfile,
@@ -38,8 +39,43 @@ from app.models import (
     Membership,
     MembershipRole,
     MembershipStatus,
+    RequestStatus,
+    Task,
+    TaskStatus,
     User,
 )
+
+# Tasks and requests that still need someone. The same definitions the
+# analytics "active tasks" and "open requests" figures use.
+_CLOSED_TASK_STATUSES = (TaskStatus.COMPLETED, TaskStatus.CANCELLED)
+_CLOSED_REQUEST_STATUSES = (RequestStatus.RESOLVED, RequestStatus.CLOSED)
+
+
+def open_assignment_counts(organization_id: uuid.UUID, membership_id: uuid.UUID) -> dict:
+    """Open tasks and requests still assigned to this member. Returned
+    when someone is deactivated so the person doing it can reassign the
+    work. Nothing is reassigned automatically: the spec keeps historical
+    ownership with the inactive employee (FD-023), and choosing a new
+    owner is a business decision."""
+    open_tasks = (
+        db.session.query(Task)
+        .filter(
+            Task.organization_id == organization_id,
+            Task.assignee_membership_id == membership_id,
+            Task.status.notin_(_CLOSED_TASK_STATUSES),
+        )
+        .count()
+    )
+    open_requests = (
+        db.session.query(CustomerRequest)
+        .filter(
+            CustomerRequest.organization_id == organization_id,
+            CustomerRequest.assignee_membership_id == membership_id,
+            CustomerRequest.status.notin_(_CLOSED_REQUEST_STATUSES),
+        )
+        .count()
+    )
+    return {"open_tasks": open_tasks, "open_requests": open_requests}
 
 
 def _base_query(

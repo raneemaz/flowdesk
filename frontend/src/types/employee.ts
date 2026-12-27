@@ -57,4 +57,14 @@ export interface EmployeeProfilePublic {
   job_title: string | null;
   status: EmployeeProfileStatus;
   created_at: string;
+  /** Only when the resulting status isn't active. */
+  open_assignments?: OpenAssignments;
+}
+
+// Open work still assigned to someone who was just deactivated: tasks
+// not completed or cancelled, and requests not resolved or closed. The
+// backend never reassigns it; the person who deactivated them does.
+export interface OpenAssignments {
+  open_tasks: number;
+  open_requests: number;
 }

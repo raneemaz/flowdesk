@@ -44,6 +44,8 @@ from app.observability import bind_request_id, get_request_id, request_id_from_t
 from app.ai_jobs.queues import (
     AI_SCHEDULED_QUEUE,
     AI_TASK_ROUTES,
+    REMINDER_SWEEP_TASK,
+    REMINDER_TIME_LIMITS,
     RUN_AI_JOB_TASK,
     SWEEP_TIME_LIMITS,
     WEEKLY_ORGANIZATION_TASK,
@@ -87,6 +89,13 @@ def celery_init_app(app) -> Celery:
                     # #11), rather than needing one schedule entry per
                     # timezone.
                     "schedule": crontab(minute=0),
+                },
+                # F-07: deadline, overdue and invoice reminders. Hourly in
+                # UTC; app.reminders.service handles each organization at
+                # or after 08:00 its own time and sends each reminder once.
+                "send-daily-reminders": {
+                    "task": REMINDER_SWEEP_TASK,
+                    "schedule": crontab(minute=5),
                 },
             },
         }
@@ -136,6 +145,15 @@ def generate_weekly_report_for_organization_task(organization_id, period_start, 
     run_weekly_report_for_organization(
         uuid.UUID(organization_id), date.fromisoformat(period_start), date.fromisoformat(period_end)
     )
+
+
+@celery_app.task(
+    name=REMINDER_SWEEP_TASK, soft_time_limit=REMINDER_TIME_LIMITS[0], time_limit=REMINDER_TIME_LIMITS[1], ignore_result=True
+)
+def send_daily_reminders_task():
+    from app.reminders.service import run_daily_reminders
+
+    run_daily_reminders()
 
 
 # Interactive AI jobs (app.ai_jobs, finding F11): queued by

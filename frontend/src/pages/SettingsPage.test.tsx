@@ -151,6 +151,50 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith("org-1", "m2", { status: "inactive" }, "csrf-abc"));
   });
 
+  it("after removing access, names the open work left with them and links to it", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(settingsApi, "listMembers").mockResolvedValue(MEMBERS);
+    vi.spyOn(settingsApi, "updateMember").mockResolvedValue({
+      ...MEMBERS[1],
+      status: "inactive",
+      open_assignments: { open_tasks: 3, open_requests: 1 },
+    });
+    const user = userEvent.setup();
+    renderPage("/settings?section=members");
+
+    const beaRow = (await screen.findByText("bea@example.com")).closest("li")!;
+    await user.click(within(beaRow).getByRole("button", { name: "Remove access" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove access" }));
+
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("Bea still has 3 open tasks and 1 open request.");
+    expect(within(notice).getByRole("link", { name: "Review their tasks" })).toHaveAttribute("href", "/tasks?assignee=m2");
+    expect(within(notice).getByRole("link", { name: "Review their requests" })).toHaveAttribute("href", "/requests?assignee=m2");
+
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows no notice when the removed member had no open work", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(settingsApi, "listMembers").mockResolvedValue(MEMBERS);
+    const updateSpy = vi.spyOn(settingsApi, "updateMember").mockResolvedValue({
+      ...MEMBERS[1],
+      status: "inactive",
+      open_assignments: { open_tasks: 0, open_requests: 0 },
+    });
+    const user = userEvent.setup();
+    renderPage("/settings?section=members");
+
+    const beaRow = (await screen.findByText("bea@example.com")).closest("li")!;
+    await user.click(within(beaRow).getByRole("button", { name: "Remove access" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove access" }));
+
+    await waitFor(() => expect(updateSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows why a role change was refused", async () => {
     mockAuthenticated("owner");
     vi.spyOn(settingsApi, "listMembers").mockResolvedValue(MEMBERS);

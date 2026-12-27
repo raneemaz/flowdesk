@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, String, Text
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -46,12 +46,12 @@ class Notification(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
     depends on `entity_type`).
 
     **FD-049 wires `app.notifications.service.create_notification()`/
-    `create_notifications_for_roles()` into 5 of FR-038's 7 named
-    triggers** (task assigned, task/request comment added, request
-    assigned/status changed, invoice paid) - see that module's own
-    docstring for the exact hook points and for why the other two
-    ("invitation received", "deadline approaching/overdue") are
-    documented gaps rather than guessed around.
+    `create_notifications_for_roles()` into FR-038's event triggers**
+    (task assigned, task/request comment added, request assigned/status
+    changed, invoice paid); F-07's `app.reminders.service` adds the
+    scheduled ones (deadline approaching, task overdue, invoice
+    overdue). See those modules for the hook points and for how
+    "invitation received" is shown instead.
 
     No `require_permission`-gated `Permission` exists for this entity,
     unlike every other organization-scoped resource in this codebase -
@@ -74,6 +74,15 @@ class Notification(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
             name="fk_notifications_recipient_membership_org_memberships",
             ondelete="CASCADE",
         ),
+        # F-07: a scheduled reminder is sent once per recipient and key;
+        # event notifications leave dedupe_key NULL.
+        Index(
+            "uq_notifications_recipient_dedupe_key",
+            "recipient_membership_id",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text("dedupe_key IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -86,6 +95,9 @@ class Notification(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
     entity_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     entity_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # F-07: identifies a scheduled reminder (see app.reminders.service).
+    # Not part of the public shape.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     def to_public_dict(self) -> dict:
         return {

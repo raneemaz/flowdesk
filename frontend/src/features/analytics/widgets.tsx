@@ -6,10 +6,13 @@ import { ApiError } from "@/api/client";
 // dashboard in features/dashboard - kept here rather than duplicated
 // across six files.
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-lg font-semibold">{title}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        {actions}
+      </div>
       {children}
     </section>
   );

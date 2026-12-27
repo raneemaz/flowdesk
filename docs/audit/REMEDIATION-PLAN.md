@@ -189,17 +189,17 @@ Format per finding:
 - **BE:** daily beat job using the hourly sweep in each organization's local time (same pattern as the weekly report). Notifications: deadline approaching (due tomorrow), task overdue, invoice overdue (finance roles), invitation received in-app (for existing users at invite time). Invitation expiry: status sweep. Idempotent via a unique key per (type, entity, recipient, date).
 - **DB:** **additive migration**: a dedupe key column or unique index on notifications.
 - **Verify:** pytest: two runs create one notification; timezone boundary; tenant scoping. A live beat run on the preview.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 7. See REMEDIATION-LOG.md.
 
 **F-20: No seed or demo data** (P3; spec §16)
 - **BE:** `flask seed-demo` CLI that creates exactly the §16 dataset with fictional names. It refuses to run when `FLASK_ENV=production`, and refuses an organization that already has data.
 - **Verify:** run it against a scratch schema; pytest for the production refusal.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 7. See REMEDIATION-LOG.md.
 
 **F-14: Export buttons missing** (P2; FR-035)
 - **FE:** an Export menu (CSV, PDF) on each Analytics tab for permitted roles, using the existing routes. Also investigate the 422 seen on the overview export during the audit.
 - **Verify:** vitest; browser download.
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 7. See REMEDIATION-LOG.md.
 
 **F-15: No deletion or export tooling; policy over-promises** (P2)
 - **Deps:** D5. Until then: reword the policy sentence about deletion (the activity log keeps titles).
@@ -207,7 +207,7 @@ Format per finding:
 
 **Member deactivation leaves assignments** (audit section 9)
 - **BE/FE:** on deactivation, return the counts of open tasks and requests, and offer reassignment in the UI. No automatic reassignment (that would be a business rule).
-- **Status:** NOT FIXED.
+- **Status:** FIXED AND VERIFIED (locally), Stage 7. Reassignment is offered through links to the person's filtered task and request lists, where each item is reassigned with the existing assignee control; there is no bulk reassign. See REMEDIATION-LOG.md.
 
 ### Priority 5: UX, accessibility, compatibility
 

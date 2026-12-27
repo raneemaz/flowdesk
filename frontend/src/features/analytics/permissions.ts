@@ -7,10 +7,14 @@ import type { MembershipRole } from "@/types/organization";
 // every request; a widget shown to the wrong role here would just
 // 403 when fetched.
 //
-// Every active role can reach GET .../analytics/employees (Owner/
-// Manager get `full`, Employee gets `own` silently forced to
-// themselves) - there is no role this ever 403s for, unlike the other
-// three endpoints below.
+// GET .../analytics/employees: Owner/Manager get `full`, Employee gets
+// `own` (silently forced to themselves). Accountant and Customer
+// Support hold only `limited` analytics (finance, and customers and
+// requests), which this endpoint refuses with 403.
+export function canViewEmployeeAnalytics(viewerRole: MembershipRole): boolean {
+  return viewerRole === "owner" || viewerRole === "manager" || viewerRole === "employee";
+}
+
 export function canViewOverviewAnalytics(viewerRole: MembershipRole): boolean {
   return viewerRole === "owner" || viewerRole === "manager";
 }
