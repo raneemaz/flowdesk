@@ -545,12 +545,22 @@ def cancel_invoice(organization_id: uuid.UUID, invoice_id: uuid.UUID) -> Invoice
     invoice = get_invoice_or_404(organization_id, invoice_id)
     if invoice.status == InvoiceStatus.CANCELLED:
         return invoice
-    if invoice.status not in _CANCELLABLE_STATUSES:
+    # F-03: also refused while any payment still counts. An overdue
+    # invoice can hold a partial payment (overdue outranks
+    # partially_paid), so the status alone doesn't prove no money moved.
+    # Once every payment is voided, the invoice can be cancelled.
+    has_counted_payment = (
+        db.session.query(Payment.id)
+        .filter(Payment.invoice_id == invoice.id, Payment.organization_id == organization_id, Payment.voided_at.is_(None))
+        .first()
+        is not None
+    )
+    if invoice.status not in _CANCELLABLE_STATUSES or has_counted_payment:
         raise APIError(
             f"Cannot cancel an invoice from status '{invoice.status.value}'.",
             status_code=422,
             code="INVALID_STATUS_TRANSITION",
-            details={"status": "cannot cancel once a payment has been recorded"},
+            details={"status": "cannot cancel while a payment is recorded; void the payments first"},
         )
 
     invoice.status = InvoiceStatus.CANCELLED
@@ -614,14 +624,15 @@ _ZERO = Decimal("0.00")
 
 def _payments_by_currency_query(organization_id: uuid.UUID):
     """`(currency, sum(amount))` per currency for this organization's
-    payments, each in its invoice's currency. Callers add filters."""
+    payments that still count (not voided, F-03), each in its invoice's
+    currency. Callers add filters."""
     return (
         db.session.query(Invoice.currency, func.sum(Payment.amount))
         .join(
             Invoice,
             (Invoice.id == Payment.invoice_id) & (Invoice.organization_id == Payment.organization_id),
         )
-        .filter(Payment.organization_id == organization_id)
+        .filter(Payment.organization_id == organization_id, Payment.voided_at.is_(None))
         .group_by(Invoice.currency)
     )
 
@@ -693,7 +704,9 @@ def get_financial_summary(
     # Per currency, outstanding = invoiced - collected is exact: every
     # payment was recorded against an invoice in a payable status, and
     # all of those (plus paid) are in _EVER_INVOICED_STATUSES, so each
-    # currency's collected total is a subset of its invoiced total.
+    # currency's collected total is a subset of its invoiced total. A
+    # cancelled invoice can only have voided payments (F-03), which
+    # aren't counted, so leaving it out of `invoiced` stays exact.
     currency_totals = [
         {
             "currency": code,
@@ -714,7 +727,7 @@ def get_financial_summary(
 
     recent_payments = (
         db.session.query(Payment)
-        .filter(Payment.organization_id == organization_id)
+        .filter(Payment.organization_id == organization_id, Payment.voided_at.is_(None))
         .order_by(Payment.created_at.desc())
         .limit(_RECENT_PAYMENTS_LIMIT)
         .all()

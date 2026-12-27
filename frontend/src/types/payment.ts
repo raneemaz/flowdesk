@@ -14,6 +14,10 @@ export interface PaymentPublic {
   idempotency_key: string;
   recorded_by: string;
   created_at: string;
+  /** F-03: set when the payment was voided; it then counts toward nothing. */
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
 }
 
 /** A payment plus its invoice's currency, as listed in financial

@@ -30,7 +30,7 @@ describe("AccountantDashboard", () => {
       currency_totals: [
         { currency: "USD", total_invoiced: "10000.00", total_collected: "7000.00", outstanding_balance: "3000.00", monthly_revenue_collected: "2000.00" },
       ],
-      recent_payments: [{ id: "p1", invoice_id: "i1", amount: "500.00", currency: "USD", payment_date: "2026-01-10", method: "bank_transfer", reference: null, notes: null, idempotency_key: "k1", recorded_by: "m1", created_at: "now" }],
+      recent_payments: [{ id: "p1", invoice_id: "i1", amount: "500.00", currency: "USD", payment_date: "2026-01-10", method: "bank_transfer", reference: null, notes: null, idempotency_key: "k1", recorded_by: "m1", created_at: "now", voided_at: null, voided_by: null, void_reason: null }],
       revenue_by_day: [{ date: "2026-01-10", currency: "USD", amount: "500.00" }],
       invoice_distribution: { paid: 1, sent: 2 },
     });

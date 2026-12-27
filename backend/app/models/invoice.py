@@ -1,9 +1,20 @@
 import enum
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, Enum, ForeignKey, ForeignKeyConstraint, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
@@ -324,7 +335,19 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
             ["memberships.id", "memberships.organization_id"],
             name="fk_payments_recorded_by_organization_id",
         ),
+        # F-03: who voided a payment is a member of the same organization.
+        ForeignKeyConstraint(
+            ["voided_by", "organization_id"],
+            ["memberships.id", "memberships.organization_id"],
+            name="fk_payments_voided_by_organization_id",
+        ),
         UniqueConstraint("organization_id", "idempotency_key", name="uq_payments_organization_id_idempotency_key"),
+        # F-03: a void is all three facts or none - never a half-recorded void.
+        CheckConstraint(
+            "(voided_at IS NULL AND voided_by IS NULL AND void_reason IS NULL)"
+            " OR (voided_at IS NOT NULL AND voided_by IS NOT NULL AND void_reason IS NOT NULL)",
+            name="void_fields_together",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -342,9 +365,19 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
     # financial history (Section 10.3 rule #5), same RESTRICT reasoning
     # as Invoice.created_by.
     recorded_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    # F-03 (decision D2): a payment is never deleted or edited. Voiding
+    # records who, when and why; a voided payment stays listed but no
+    # longer counts toward any total (see `is_voided`).
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     invoice = relationship("Invoice", back_populates="payments", foreign_keys=[invoice_id])
     recorder = relationship("Membership", foreign_keys=[recorded_by])
+
+    @property
+    def is_voided(self) -> bool:
+        return self.voided_at is not None
 
     @validates("method")
     def _normalize_method(self, key, value):
@@ -372,6 +405,9 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, db.Model):
             "idempotency_key": self.idempotency_key,
             "recorded_by": str(self.recorded_by),
             "created_at": self.created_at.isoformat(),
+            "voided_at": self.voided_at.isoformat() if self.voided_at else None,
+            "voided_by": str(self.voided_by) if self.voided_by else None,
+            "void_reason": self.void_reason,
         }
 
     def __repr__(self) -> str:

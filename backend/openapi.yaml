@@ -4400,6 +4400,80 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 
+  /organizations/{organization_id}/invoices/{invoice_id}/payments/{payment_id}/void:
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: invoice_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: payment_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Payments]
+      summary: Void a payment
+      description: >
+        F-03. Requires INVOICE_PAYMENT_MANAGE (Owner, Accountant). Marks
+        the payment voided with who, when and the required reason; the
+        payment and its amount are never changed or deleted, and it
+        stays in the invoice's payment list. It stops counting toward
+        the invoice balance, the financial summary and analytics. The
+        invoice status is recomputed: partially_paid while other
+        payments still count, sent when none do, overdue once the due
+        date has passed. Idempotent: voiding an already-voided payment
+        returns it unchanged (the first reason is kept). Once every
+        payment is voided the invoice can be cancelled.
+      operationId: postOrganizationInvoicePaymentVoid
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoidPaymentRequest"
+      responses:
+        "200":
+          description: Payment voided (or already voided)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PaymentRecordedData"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Missing/invalid CSRF token, or caller lacks INVOICE_PAYMENT_MANAGE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Payment not found on this invoice in this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Missing or blank reason, or the invoice's status can't hold a payment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /organizations/{organization_id}/invoices/{invoice_id}/payments:
     parameters:
       - name: organization_id
@@ -6918,7 +6992,7 @@ components:
 
     PaymentPublic:
       type: object
-      required: [id, invoice_id, amount, payment_date, method, reference, notes, idempotency_key, recorded_by, created_at]
+      required: [id, invoice_id, amount, payment_date, method, reference, notes, idempotency_key, recorded_by, created_at, voided_at, voided_by, void_reason]
       properties:
         id:
           type: string
@@ -6947,6 +7021,18 @@ components:
         created_at:
           type: string
           format: date-time
+        voided_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the payment was voided (F-03). A voided payment no longer counts toward any total.
+        voided_by:
+          type: string
+          format: uuid
+          nullable: true
+        void_reason:
+          type: string
+          nullable: true
 
     ActivityLogPublic:
       type: object
@@ -7011,6 +7097,17 @@ components:
         created_at:
           type: string
           format: date-time
+
+    VoidPaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why the payment is voided. Required; surrounding whitespace is stripped.
 
     PaymentRecordedData:
       type: object

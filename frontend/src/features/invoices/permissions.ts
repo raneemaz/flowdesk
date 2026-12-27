@@ -42,3 +42,10 @@ const PAYABLE_STATUSES: InvoiceStatus[] = ["sent", "partially_paid", "overdue"];
 export function canRecordPayment(status: InvoiceStatus): boolean {
   return PAYABLE_STATUSES.includes(status);
 }
+
+// F-03: payments can be voided on any invoice that can hold one. Who
+// may void is canManageInvoices (Owner, Accountant), as on the server.
+const VOIDABLE_STATUSES: InvoiceStatus[] = ["paid", "partially_paid", "overdue"];
+export function canVoidPayments(status: InvoiceStatus): boolean {
+  return VOIDABLE_STATUSES.includes(status);
+}

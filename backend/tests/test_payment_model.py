@@ -484,4 +484,63 @@ def test_payment_to_public_dict_shape(db_session):
         "idempotency_key": "test-key-1",
         "recorded_by": str(creator.id),
         "created_at": payment.created_at.isoformat(),
+        "voided_at": None,
+        "voided_by": None,
+        "void_reason": None,
     }
+
+
+def _setup_payment(db_session):
+    user = _make_user()
+    org = _make_org()
+    db_session.add_all([user, org])
+    db_session.flush()
+    creator = _make_membership(org, user)
+    customer = _make_customer(org)
+    db_session.add_all([creator, customer])
+    db_session.flush()
+    invoice = _make_invoice(org, customer, creator)
+    db_session.add(invoice)
+    db_session.flush()
+    payment = Payment(
+        organization_id=org.id,
+        invoice_id=invoice.id,
+        amount=Decimal("100.00"),
+        payment_date=date(2026, 1, 1),
+        method="cash",
+        recorded_by=creator.id,
+        idempotency_key="void-key",
+    )
+    db_session.add(payment)
+    db_session.commit()
+    return payment, creator
+
+
+def test_void_fields_must_be_set_together(db_session):
+    """F-03: the database refuses a half-recorded void (ck_payments_void_fields_together)."""
+    payment, _creator = _setup_payment(db_session)
+    payment.void_reason = "No who or when"
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_voided_by_must_be_a_membership_of_the_same_organization(db_session):
+    """F-03: voided_by has a composite FK to memberships(id, organization_id)."""
+    from datetime import datetime, timezone
+
+    payment, _creator = _setup_payment(db_session)
+    other_user = _make_user(email="other@example.com")
+    other_org = _make_org(name="Other Inc", slug="other-inc")
+    db_session.add_all([other_user, other_org])
+    db_session.flush()
+    outsider = _make_membership(other_org, other_user)
+    db_session.add(outsider)
+    db_session.flush()
+
+    payment.voided_at = datetime.now(timezone.utc)
+    payment.voided_by = outsider.id
+    payment.void_reason = "Cross-tenant"
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()

@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.limits import FREE_TEXT_MAX_LENGTH
 
@@ -30,3 +30,20 @@ class ListPaymentsQuery(BaseModel):
 
     page: int = Field(default=1, ge=1)
     per_page: int = Field(default=20, ge=1, le=100)
+
+
+class VoidPaymentRequest(BaseModel):
+    """F-03 (decision D2): body for POST .../payments/{payment_id}/void.
+    The reason is required: a void must say why it happened."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_must_not_be_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("A reason is required to void a payment.")
+        return stripped

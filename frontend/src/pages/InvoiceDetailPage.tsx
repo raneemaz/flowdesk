@@ -7,7 +7,7 @@ import { Link, useParams } from "react-router-dom";
 import { ApiError } from "@/api/client";
 import { getCustomer } from "@/api/customers";
 import { cancelInvoice, getInvoice, invoicePdfUrl, issueInvoice, listInvoiceLineItems } from "@/api/invoices";
-import { listPayments, recordPayment } from "@/api/payments";
+import { listPayments, recordPayment, voidPayment } from "@/api/payments";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,8 +16,17 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { formatMoney, sumMoney } from "@/features/invoices/calculations";
 import { STATUS_LABELS } from "@/features/invoices/constants";
-import { canCancelInvoice, canEditInvoice, canIssueInvoice, canManageInvoices, canRecordPayment } from "@/features/invoices/permissions";
+import {
+  canCancelInvoice,
+  canEditInvoice,
+  canIssueInvoice,
+  canManageInvoices,
+  canRecordPayment,
+  canVoidPayments,
+} from "@/features/invoices/permissions";
 import { createPaymentSchema, type CreatePaymentFormValues } from "@/features/invoices/schemas";
+import { VoidPaymentDialog } from "@/features/invoices/VoidPaymentDialog";
+import type { PaymentPublic } from "@/types/payment";
 import { todayInTimezone } from "@/lib/dates";
 
 function newIdempotencyKey(): string {
@@ -34,6 +43,8 @@ export function InvoiceDetailPage() {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  // F-03: the payment whose void dialog is open, if any.
+  const [voidTarget, setVoidTarget] = useState<PaymentPublic | null>(null);
   // Generated once per "payment attempt": reused across a retry of the
   // same submission (so a network hiccup doesn't accidentally create a
   // second payment - the whole point of FD-043's idempotency_key), and
@@ -71,7 +82,8 @@ export function InvoiceDetailPage() {
   // features/invoices/calculations.ts's own docstring for why this is
   // a display-only sum, not a re-derivation of record_payment's own
   // validation.
-  const amountPaid = sumMoney(payments.map((payment) => payment.amount));
+  // F-03: voided payments stay listed but don't count.
+  const amountPaid = sumMoney(payments.filter((payment) => !payment.voided_at).map((payment) => payment.amount));
   const balanceDue = invoice ? Number(invoice.total) - amountPaid : 0;
 
   const paymentForm = useForm<CreatePaymentFormValues>({
@@ -82,6 +94,15 @@ export function InvoiceDetailPage() {
   const invalidateInvoice = async () => {
     await queryClient.invalidateQueries({ queryKey: invoiceQueryKey });
     await queryClient.invalidateQueries({ queryKey: paymentsQueryKey });
+    // The list's status column and the summary totals change too.
+    await queryClient.invalidateQueries({ queryKey: ["invoices", organizationId] });
+    await queryClient.invalidateQueries({ queryKey: ["invoices-financial-summary", organizationId] });
+  };
+
+  const onVoidPayment = async (reason: string) => {
+    if (!csrfToken || !invoiceId || !voidTarget) return;
+    await voidPayment(organizationId, invoiceId, voidTarget.id, reason, csrfToken);
+    await invalidateInvoice();
   };
 
   const onIssue = async () => {
@@ -189,7 +210,8 @@ export function InvoiceDetailPage() {
                 Issue invoice
               </Button>
             )}
-            {canCancelInvoice(invoice.status) && (
+            {/* F-03: not while a payment still counts - void it first. */}
+            {canCancelInvoice(invoice.status) && amountPaid === 0 && (
               <Button type="button" variant="destructive" size="sm" onClick={() => void onCancel()}>
                 Cancel invoice
               </Button>
@@ -254,14 +276,42 @@ export function InvoiceDetailPage() {
           {payments.length > 0 && (
             <ul className="flex flex-col gap-2">
               {payments.map((payment) => (
-                <li key={payment.id} className="flex justify-between rounded-md border border-border p-2 text-sm">
-                  <span>
-                    {payment.payment_date} · {payment.method}
-                    {payment.reference ? ` · ${payment.reference}` : ""}
-                  </span>
-                  <span className="font-medium">
-                    {formatMoney(payment.amount, invoice.currency)}
-                  </span>
+                <li
+                  key={payment.id}
+                  className={`flex flex-col gap-1 rounded-md border border-border p-2 text-sm ${payment.voided_at ? "bg-muted/40" : ""}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={payment.voided_at ? "text-foreground/60" : ""}>
+                      {payment.payment_date} · {payment.method}
+                      {payment.reference ? ` · ${payment.reference}` : ""}
+                    </span>
+                    <span className="flex items-center gap-3">
+                      {payment.voided_at && (
+                        <span className="rounded-sm border border-border px-1.5 py-0.5 text-xs font-medium text-foreground/70">
+                          Voided
+                        </span>
+                      )}
+                      <span className={payment.voided_at ? "text-foreground/60 line-through" : "font-medium"}>
+                        {formatMoney(payment.amount, invoice.currency)}
+                      </span>
+                      {canManage && !payment.voided_at && canVoidPayments(invoice.status) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setVoidTarget(payment)}
+                          aria-label={`Void the payment of ${formatMoney(payment.amount, invoice.currency)} on ${payment.payment_date}`}
+                        >
+                          Void
+                        </Button>
+                      )}
+                    </span>
+                  </div>
+                  {payment.voided_at && (
+                    <p className="text-xs text-foreground/70">
+                      Voided on {payment.voided_at.slice(0, 10)}: {payment.void_reason}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
@@ -323,6 +373,16 @@ export function InvoiceDetailPage() {
           )}
         </div>
       </div>
+      <VoidPaymentDialog
+        open={voidTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setVoidTarget(null);
+        }}
+        paymentLabel={
+          voidTarget ? `The payment of ${formatMoney(voidTarget.amount, invoice.currency)} on ${voidTarget.payment_date}` : ""
+        }
+        onVoid={onVoidPayment}
+      />
     </div>
   );
 }

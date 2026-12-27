@@ -1268,10 +1268,11 @@ already-sent invoice is `422 INVALID_STATUS_TRANSITION`, not a no-op
 (issuing is a meaningful one-time action, unlike archiving).
 
 **`PATCH /organizations/{organization_id}/invoices/{invoice_id}/cancel`**
-- → cancelled. Allowed from `draft`/`sent`/`overdue`; blocked from
-`partially_paid`/`paid` (`422 INVALID_STATUS_TRANSITION`) since money
-has already moved - a correction to a paid-against invoice is the
-future credit-note mechanism above, never a cancellation of this one.
+- → cancelled. Allowed from `draft`/`sent`/`overdue`, and only while
+no payment still counts; blocked from `partially_paid`/`paid`, or an
+`overdue` invoice that holds a payment (`422 INVALID_STATUS_TRANSITION`)
+since money has moved. To cancel a paid-against invoice, void its
+payments first (F-03, below); credit notes are a later feature.
 **Idempotent** on an already-cancelled invoice (`200` no-op, same
 convention `DELETE /customers/{id}` already established), unlike
 `/issue`.
@@ -1339,7 +1340,30 @@ title promises, without a second request.
 - list, paginated, ordered **chronologically, oldest first** (a
 running ledger) - same convention as comments/history lists
 elsewhere. `404` if the invoice doesn't exist or belongs to a
-different organization.
+different organization. Voided payments are included, with their
+`voided_at`/`voided_by`/`void_reason` set.
+
+**`POST /organizations/{organization_id}/invoices/{invoice_id}/payments/{payment_id}/void`**
+(F-03, decision D2) - void a payment. Body: `{"reason": "..."}`,
+required, 1-500 characters after trimming (`422 VALIDATION_ERROR`
+otherwise). Owner and Accountant only (`INVOICE_PAYMENT_MANAGE`);
+`404` for a payment that isn't on this invoice in this organization.
+- The payment is never edited or deleted: `voided_at`, `voided_by` and
+  `void_reason` are set (all three or none, a database check), and it
+  stays in the payment list.
+- A voided payment stops counting everywhere: the invoice balance, the
+  overpayment check, the financial summary (`total_collected`,
+  `outstanding_balance`, `monthly_revenue_collected`, `recent_payments`),
+  analytics `revenue_by_day` and the invoice PDF.
+- The invoice status is recomputed in the same transaction:
+  `partially_paid` while other payments still count, `sent` when none
+  do, `overdue` either way once the due date has passed.
+- **Idempotent:** voiding an already-voided payment returns `200` with
+  it unchanged (the first reason is kept, nothing new is logged).
+- Logged as `payment_voided` (metadata: `amount`, `invoice_id`,
+  `reason`; the amount is withheld from roles without finance access).
+- Its `idempotency_key` stays taken: replaying it returns the voided
+  payment, so a replacement payment needs a new key.
 
 ## Financial reports (FD-044)
 
@@ -2474,9 +2498,10 @@ Authentication section).
 | PATCH | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}` | Edit a draft invoice (locked once issued) | FD-042 |
 | GET | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/line-items` | List an invoice's individual line items | FD-046 |
 | PATCH | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/issue` | Issue a draft invoice (draft → sent) | FD-042 |
-| PATCH | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/cancel` | Cancel an invoice (not once a payment is recorded) | FD-042 |
+| PATCH | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/cancel` | Cancel an invoice (not while a payment still counts) | FD-042 |
 | POST | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/payments` | Record a payment (idempotent, rejects overpayment) | FD-043 |
 | GET | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/payments` | List an invoice's payments, chronologically | FD-043 |
+| POST | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/payments/{payment_id}/void` | Void a payment with a reason (Owner, Accountant) | F-03 |
 | GET | `/api/v1/organizations/{organization_id}/invoices/financial-summary` | Invoiced/collected/outstanding, overdue count, monthly revenue, recent payments | FD-044 |
 | GET | `/api/v1/organizations/{organization_id}/invoices/{invoice_id}/pdf` | Invoice as a PDF (logo, items, totals, payment status) | FD-045 |
 | GET | `/api/v1/organizations/{organization_id}/activity` | Search/paginate the org's centralized activity log (role/scope-filtered) | FD-047 |

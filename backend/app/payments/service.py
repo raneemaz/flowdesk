@@ -28,7 +28,7 @@ both.
 """
 
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
@@ -55,7 +55,8 @@ def get_invoice_balance(invoice: Invoice) -> tuple[Decimal, Decimal]:
     from its actually-recorded `payments` every time - never a stored
     column, so it can never drift out of sync with the real rows (the
     same "derive, don't duplicate" reasoning as FD-033's `is_overdue`)."""
-    amount_paid = sum((payment.amount for payment in invoice.payments), Decimal("0.00"))
+    # F-03: a voided payment stays listed but no longer counts.
+    amount_paid = sum((payment.amount for payment in invoice.payments if not payment.is_voided), Decimal("0.00"))
     balance_due = invoice.total - amount_paid
     return amount_paid, balance_due
 
@@ -288,3 +289,80 @@ def list_payments(
     total = query.count()
     payments = query.order_by(Payment.created_at.asc()).offset((page - 1) * per_page).limit(per_page).all()
     return payments, total
+
+
+# Statuses that can hold a payment: the only ones a void can apply to.
+_VOIDABLE_INVOICE_STATUSES = (InvoiceStatus.PAID, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.OVERDUE)
+
+
+def _status_after_void(invoice: Invoice, amount_paid: Decimal) -> InvoiceStatus:
+    """The status the invoice would have had if the voided payment had
+    never been recorded: partially paid while some money still counts,
+    sent when none does, and overdue in either case once the due date
+    has passed (the same rule `_refresh_overdue_invoices` applies)."""
+    if amount_paid >= invoice.total:
+        return InvoiceStatus.PAID
+    status = InvoiceStatus.PARTIALLY_PAID if amount_paid > Decimal("0.00") else InvoiceStatus.SENT
+    today = _today_in_timezone(invoice.organization.timezone)
+    if invoice.due_date is not None and invoice.due_date < today:
+        return InvoiceStatus.OVERDUE
+    return status
+
+
+def void_payment(
+    organization_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    payment_id: uuid.UUID,
+    voider_membership_id: uuid.UUID,
+    *,
+    reason: str,
+) -> Payment:
+    """F-03 (decision D2). Marks a payment voided - who, when, why - and
+    recomputes its invoice's status from the payments that still count.
+    The payment row and its amount are never changed or deleted.
+
+    Idempotent: voiding an already-voided payment returns it unchanged,
+    keeping the first reason (a void is a one-time fact, like a payment).
+    Locks the invoice row first, the same lock `record_payment` takes,
+    so a void and a new payment on one invoice can't interleave."""
+    invoice = get_invoice_or_404(organization_id, invoice_id, for_update=True)
+    try:
+        payment = (
+            db.session.query(Payment)
+            .filter_by(id=payment_id, invoice_id=invoice_id, organization_id=organization_id)
+            .first()
+        )
+        if payment is None:
+            raise APIError("Not found.", status_code=404, code="NOT_FOUND")
+        if payment.is_voided:
+            db.session.rollback()
+            return payment
+        if invoice.status not in _VOIDABLE_INVOICE_STATUSES:
+            raise APIError(
+                f"Cannot void a payment on an invoice with status '{invoice.status.value}'.",
+                status_code=422,
+                code="INVALID_STATUS_TRANSITION",
+                details={"status": "only a payment on a paid, partially paid or overdue invoice can be voided"},
+            )
+
+        payment.voided_at = datetime.now(timezone.utc)
+        payment.voided_by = voider_membership_id
+        payment.void_reason = reason
+        db.session.flush()
+
+        amount_paid, _ = get_invoice_balance(invoice)
+        invoice.status = _status_after_void(invoice, amount_paid)
+
+        log_activity(
+            organization_id,
+            voider_membership_id,
+            "payment_voided",
+            "payment",
+            payment.id,
+            metadata={"amount": str(payment.amount), "invoice_id": str(invoice_id), "reason": reason},
+        )
+        db.session.commit()
+    except APIError:
+        db.session.rollback()
+        raise
+    return payment

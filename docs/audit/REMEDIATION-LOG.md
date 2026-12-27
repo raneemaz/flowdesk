@@ -244,4 +244,115 @@ One entry per finding as it's worked on. Each entry gives the reproduction, root
 | F-17 date order and ISO currency | FIXED AND VERIFIED |
 | F-13 request and text size limits | FIXED AND VERIFIED |
 
-All verification is local (the test schema and the preview servers on :5001 and :5174). None of it is production verification. Nothing is committed yet.
+All verification is local (the test schema and the preview servers on :5001 and :5174). None of it is production verification. Stage 1 was committed to `security/apply-patches` as `81c4f9c` on 2026-12-27, with the owner's approval.
+
+## Preview data cleanup (2026-12-27, owner-approved)
+
+Done only in the `patchpreview` schema (local preview data), in one transaction with checks before and after. The user's own data (public schema) was not touched.
+- **950 invoices with a due date before the issue date** (seeded before F-17): `issue_date` set to `due_date - 14 days`. They weren't all drafts, as I first said: 145 draft, 469 paid, 222 overdue, 114 cancelled. No payment date ended up before its invoice's new issue date.
+- **Deleted** the "XYZ" draft invoice (1 line item, no payments) left over from the F-17 probe.
+- **Deleted** the task with a 2,000,000-character description left over from the F-13 probe. Its comments and history went with it (cascade).
+- **Checked after:** 0 reversed date pairs, 0 payments before their invoice's issue date, only USD and EUR currencies, 0 free-text values over 10,000 characters.
+
+### F-03: a recorded payment could not be corrected, and money could be cancelled away (Stage 2, decision D2)
+
+**Reproduction.**
+- `tests/test_payments_void.py` (22 tests) was written before any code change: **21 failed**. The one that passed (a payment from another invoice gets 404) only passed because the route didn't exist yet.
+- It also confirmed a second hole in the existing code: `PATCH .../cancel` on an **overdue invoice holding a partial payment returned 200**. `overdue` outranks `partially_paid` as a status, so the cancel check, which looked only at status, let money that had been received be cancelled away.
+
+**Root cause.**
+- There was no way to correct a payment. It could only be added, so a mistaken one stayed in the balance and totals for good.
+- `cancel_invoice` decided from the status alone, which doesn't show whether money was received.
+
+**Fix (decision D2: void with a required reason, Owner and Accountant only; credit notes later).**
+- **Database:** `payments.voided_at`, `voided_by` and `void_reason` (migration `b8d4f2a6c913`, additive, nullable).
+  - `voided_by` has a composite FK to the voider's membership in the same organization.
+  - Check constraint `ck_payments_void_fields_together`: all three set, or none.
+  - A payment row is never edited in amount or deleted.
+- **API:** `POST .../invoices/{invoice_id}/payments/{payment_id}/void` with `{"reason": ...}`.
+  - Reason: required, 1–500 characters after trimming.
+  - Permission: `INVOICE_PAYMENT_MANAGE` (Owner, Accountant). CSRF required. 404 across organizations and for a payment on another invoice.
+  - Locks the invoice row, marks the payment, and recomputes the status in the same transaction: partially_paid while other payments still count, sent when none do, overdue once past due.
+  - Logs `payment_voided` (amount, invoice, reason; the amount is withheld from non-finance roles as before).
+  - Idempotent: a second void returns the payment unchanged and keeps the first reason.
+- **Voided payments count nowhere:**
+  - Invoice balance and overpayment check (`get_invoice_balance`).
+  - Financial summary: collected, outstanding, monthly, recent payments.
+  - Analytics `revenue_by_day`.
+  - The PDF (through `get_invoice_balance`).
+  - AI snapshot and exports (both read the summary).
+- **Cancel rule:** `cancel_invoice` also refuses while any payment still counts. Once every payment is voided, the invoice can be cancelled.
+- **Frontend (InvoiceDetailPage):**
+  - A "Void" button on each payment that still counts, for Owner and Accountant on paid, partially paid or overdue invoices.
+  - A dialog that requires a reason and shows the server's error if the void fails.
+  - Voided rows stay listed, struck through with "Voided", the date and the reason. "Amount paid" leaves them out.
+  - "Cancel invoice" is hidden while a payment still counts.
+  - The activity feed reads "voided a payment of 40.00 (reason)".
+- **Docs:** `docs/API.md`, `docs/DATABASE.md`, `openapi.yaml` (validated).
+
+**Files.**
+- Backend:
+  - `app/models/invoice.py`
+  - `migrations/versions/b8d4f2a6c913_add_payment_void_fields.py`
+  - `app/payments/schemas.py`, `service.py`, `routes.py`
+  - `app/invoices/service.py`
+  - `app/analytics/service.py`
+  - `openapi.yaml`
+  - `tests/test_payments_void.py` (new, 22)
+- Frontend:
+  - `src/types/payment.ts`, `src/api/payments.ts`
+  - `src/features/invoices/VoidPaymentDialog.tsx` (new), `permissions.ts`
+  - `src/pages/InvoiceDetailPage.tsx` (+5 tests)
+  - `src/features/activity/describe.ts` (+ new `describe.test.ts`, 2)
+  - Payment fixtures in the dashboard tests
+- Docs: `docs/API.md`, `docs/DATABASE.md`.
+
+**Tests.**
+- `test_payments_void.py`: **22 passed**. It covers:
+  - Status after a void: sent, partially_paid, overdue.
+  - The voided row stays listed.
+  - The full amount can be recorded again after a void.
+  - Replaying a voided payment's key returns it and adds no row.
+  - The activity entry.
+  - A double void is a no-op.
+  - Blank or too-long reasons are refused.
+  - Roles: Accountant allowed; Manager, Employee and Support refused.
+  - Cross-organization and other-invoice requests get 404; a missing CSRF token gets 403.
+  - Cancel works after all payments are voided and is refused for an overdue invoice holding a partial payment.
+  - Summary and analytics leave voided payments out.
+- Related backend files (payments, invoice cancel, summary, PDF, analytics, export, AI snapshot, integration, activity, OpenAPI): **249 + 59 passed**.
+- Frontend: InvoiceDetailPage **15 passed**, activity describe **2 passed**; full run below.
+
+**Workflow check (preview, :5174 against :5001 with the new code).**
+- Recorded $150 + $100 on a $250 test invoice (INV-5007): status Paid.
+- Voided the $100 with a reason in the dialog: Amount paid $150.00, balance $100.00, row struck through with "Voided on 2026-12-27: Recorded twice by mistake", status partially paid, payment form back.
+- An empty reason was refused in the dialog.
+- Voided the $150: status Sent, and "Cancel invoice" appeared. Cancelled it: status Cancelled.
+- Activity API shows both `payment_voided` entries with amount and reason.
+- Not shown in the browser: cancel refused on an overdue invoice holding a payment. The preview has no such invoice because the overdue job hasn't run there; the automated test covers it.
+
+**Migration and rollback.** The upgrade only adds nullable columns, an FK and a check, so it's safe on live data. Downgrade drops the three columns, which **erases every void record** and would make voided payments count again. Don't downgrade once a payment has been voided in production. It's applied to `patchtest` and `patchpreview` only, not to the public schema.
+
+- `tests/test_payment_model.py`: the exact-shape test now expects the three void fields. Two new database-level tests: a half-recorded void is refused by the check constraint, and a voider from another organization is refused by the composite FK. **17 passed**.
+
+**Status: FIXED AND VERIFIED** (locally).
+
+## Stage 2 result (2026-12-27)
+
+| Check | After Stage 1 | After Stage 2 |
+| --- | --- | --- |
+| Backend, full suite (`patchtest`, run alone) | 1735 passed, 1 skipped | **1756 passed, 1 failed, 1 skipped** (23 min 14 s), see below |
+| Backend, `test_payment_model.py` rerun after the fix | | **17 passed** |
+| Frontend, `vitest run` | 60 files, 296 tests | **61 files, 303 tests, 0 failed** |
+| Frontend, `tsc -b --noEmit` | clean | **clean** |
+| OpenAPI spec validation | valid | **valid** |
+
+- **The one failure:** `test_payment_to_public_dict_shape` compares the payment's public dict key for key, and the dict now carries `voided_at`, `voided_by` and `void_reason`. This is an expected change to the API shape, not a regression. The test was updated, and two constraint tests were added to the same file. That file was rerun alone and passed; the full 23-minute suite was not rerun after this test-only change.
+- **Not verified in the browser:** cancel refused on an overdue invoice holding a payment (no such invoice in the preview data; covered by `test_payments_void.py`).
+
+| Finding | Status |
+| --- | --- |
+| F-03 payment correction (void) and cancel-with-money hole | FIXED AND VERIFIED |
+
+All verification is local. Nothing in Stage 2 is committed yet. The migration is applied to `patchtest` and `patchpreview` only.
+

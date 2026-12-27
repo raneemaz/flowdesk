@@ -659,6 +659,7 @@ def get_financial_analytics(
         )
         .filter(
             Payment.organization_id == organization_id,
+            Payment.voided_at.is_(None),  # F-03: voided payments don't count
             Payment.payment_date >= period_start,
             Payment.payment_date <= period_end,
         )
