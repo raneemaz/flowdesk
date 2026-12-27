@@ -40,20 +40,30 @@ from celery import Celery, Task
 from celery.schedules import crontab
 
 from app import create_app
+from app.observability import bind_request_id, get_request_id, request_id_from_task, unbind_request_id
 from app.ai_jobs.queues import (
     AI_SCHEDULED_QUEUE,
     AI_TASK_ROUTES,
     RUN_AI_JOB_TASK,
+    SWEEP_TIME_LIMITS,
     WEEKLY_ORGANIZATION_TASK,
     WEEKLY_SWEEP_TASK,
+    ai_job_time_limits,
+    scheduled_report_time_limits,
+    worker_reliability_settings,
 )
 
 
 def celery_init_app(app) -> Celery:
     class FlaskTask(Task):
         def __call__(self, *args, **kwargs):
-            with app.app_context():
-                return self.run(*args, **kwargs)
+            # F-05: log with the ID of the request that queued this job.
+            token = bind_request_id(request_id_from_task(self.request))
+            try:
+                with app.app_context():
+                    return self.run(*args, **kwargs)
+            finally:
+                unbind_request_id(token)
 
     celery_app = Celery(app.name, task_cls=FlaskTask)
     celery_app.config_from_object(
@@ -64,6 +74,8 @@ def celery_init_app(app) -> Celery:
             "timezone": "UTC",
             # Shared with the web process's sending client (app.ai_jobs.queues).
             "task_routes": dict(AI_TASK_ROUTES),
+            # Don't lose a job when a worker dies mid-task (see the function).
+            **worker_reliability_settings(app.config),
             "beat_schedule": {
                 "generate-weekly-ai-reports": {
                     "task": WEEKLY_SWEEP_TASK,
@@ -92,11 +104,12 @@ celery_app = celery_init_app(flask_app)
 # due organization, so one large organization can never hold the sweep
 # or the organizations after it. Each per-organization report has its
 # own AI_SCHEDULED_REPORT_DEADLINE_SECONDS (snapshot queries + AI calls);
-# the Celery limits below are the backstop.
-_SCHEDULED_REPORT_DEADLINE = float(flask_app.config["AI_SCHEDULED_REPORT_DEADLINE_SECONDS"])
+# the Celery limits below are the backstop (app.ai_jobs.queues).
 
 
-@celery_app.task(name=WEEKLY_SWEEP_TASK, soft_time_limit=120, time_limit=150, ignore_result=True)
+@celery_app.task(
+    name=WEEKLY_SWEEP_TASK, soft_time_limit=SWEEP_TIME_LIMITS[0], time_limit=SWEEP_TIME_LIMITS[1], ignore_result=True
+)
 def generate_weekly_reports_task():
     from app.ai_reports.tasks import plan_due_weekly_reports
 
@@ -104,13 +117,14 @@ def generate_weekly_reports_task():
         generate_weekly_report_for_organization_task.apply_async(
             args=[str(item["organization_id"]), item["period_start"].isoformat(), item["period_end"].isoformat()],
             queue=AI_SCHEDULED_QUEUE,
+            headers={"request_id": get_request_id()},
         )
 
 
 @celery_app.task(
     name=WEEKLY_ORGANIZATION_TASK,
-    soft_time_limit=_SCHEDULED_REPORT_DEADLINE + 15,
-    time_limit=_SCHEDULED_REPORT_DEADLINE + 30,
+    soft_time_limit=scheduled_report_time_limits(flask_app.config)[0],
+    time_limit=scheduled_report_time_limits(flask_app.config)[1],
     ignore_result=True,
 )
 def generate_weekly_report_for_organization_task(organization_id, period_start, period_end):
@@ -130,14 +144,14 @@ def generate_weekly_report_for_organization_task(organization_id, period_start, 
 # AI_JOB_DEADLINE_SECONDS; these limits are the backstop - the soft
 # limit raises inside the job (recorded as AI_JOB_TIMED_OUT), the hard
 # limit kills the worker child, after which the job's slots and record
-# expire on their own.
-_AI_JOB_DEADLINE = float(flask_app.config["AI_JOB_DEADLINE_SECONDS"])
+# expire on their own. With late acknowledgement a killed job is
+# delivered again; run_ai_job then sees it is no longer queued and stops.
 
 
 @celery_app.task(
     name=RUN_AI_JOB_TASK,
-    soft_time_limit=_AI_JOB_DEADLINE + 10,
-    time_limit=_AI_JOB_DEADLINE + 20,
+    soft_time_limit=ai_job_time_limits(flask_app.config)[0],
+    time_limit=ai_job_time_limits(flask_app.config)[1],
     ignore_result=True,
 )
 def run_ai_job_task(job_id):

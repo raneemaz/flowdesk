@@ -11,12 +11,16 @@ import tailwindcss from "@tailwindcss/vite";
 function contentSecurityPolicy(mode: string): Plugin {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const apiOrigin = env.VITE_API_BASE_URL?.startsWith("http") ? new URL(env.VITE_API_BASE_URL).origin : "";
+  // Error reports (F-05) go to the Sentry project's own ingest host.
+  const sentryOrigin = env.VITE_SENTRY_DSN ? new URL(env.VITE_SENTRY_DSN).origin : "";
   const policy = [
     "default-src 'self'",
     // Cloudflare Turnstile (sign-in bot check) and Web Analytics beacon.
     "script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' https://cloudflareinsights.com" + (apiOrigin ? ` ${apiOrigin}` : ""),
+    "connect-src 'self' https://cloudflareinsights.com" +
+      (apiOrigin ? ` ${apiOrigin}` : "") +
+      (sentryOrigin ? ` ${sentryOrigin}` : ""),
     // Inline style attributes (charts, progress bars) need 'unsafe-inline';
     // styles can't run code, scripts stay locked down above.
     "style-src 'self' 'unsafe-inline'",
@@ -50,7 +54,9 @@ export default defineConfig(({ mode }) => ({
       // session cookie) instead of requiring CORS-with-credentials on
       // the backend for local dev.
       "/api": {
-        target: "http://localhost:5000",
+        // FLOWDESK_API_PROXY lets the e2e tests point their own dev
+        // server at their own backend (playwright.config.ts, F-19).
+        target: process.env.FLOWDESK_API_PROXY ?? "http://localhost:5000",
         changeOrigin: true,
       },
     },

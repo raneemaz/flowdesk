@@ -2552,6 +2552,7 @@ Authentication section).
 | POST | `/api/v1/organizations/{organization_id}/ai-assistant/ask` | Ask the conversational AI assistant a question (read-only); queues an AI job | FD-061 |
 | GET | `/api/v1/organizations/{organization_id}/ai-jobs/{job_id}` | Status and result of the caller's own AI job | F11 |
 | GET | `/api/v1/health` | Liveness + DB connectivity check | FD-002, FD-004 |
+| GET | `/api/v1/health/ready` | Readiness: 200 when PostgreSQL and Redis answer, else 503 `NOT_READY` with each check | F-18 |
 | GET | `/api/v1/openapi.json` | This contract, as JSON | FD-007 |
 | GET | `/api/v1/docs` | Interactive Swagger UI | FD-007 |
 

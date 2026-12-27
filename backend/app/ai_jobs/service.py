@@ -49,6 +49,7 @@ from app.ai.limits import (
 )
 from app.ai_jobs.queues import AI_INTERACTIVE_QUEUE, AI_TASK_ROUTES, RUN_AI_JOB_TASK
 from app.authz.permissions import Permission, PermissionScope, ROLE_PERMISSIONS
+from app.observability import get_request_id
 from app.authz.service import get_active_membership_or_404
 from app.errors import APIError
 from app.extensions import db
@@ -159,6 +160,8 @@ def _dispatch(job_id: str) -> None:
             CELERY_TASK_NAME,
             args=[job_id],
             queue=AI_INTERACTIVE_QUEUE,
+            # F-05: the worker logs with this request's ID.
+            headers={"request_id": get_request_id()},
             retry=True,
             retry_policy={"max_retries": 1, "interval_start": 0, "interval_step": 0.5, "interval_max": 0.5},
         )

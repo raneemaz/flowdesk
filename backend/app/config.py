@@ -12,6 +12,7 @@ import redis
 from dotenv import load_dotenv
 
 from app.limits import MAX_REQUEST_BYTES
+from app.observability import release_from_environment
 
 load_dotenv()
 
@@ -45,7 +46,15 @@ class Config:
         # redis.from_url() is lazy - it does not connect until first used,
         # so this is safe even when Redis isn't reachable yet.
         self.SESSION_TYPE = "redis"
-        self.SESSION_REDIS = redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0"))
+        # F-18: bounded waits, so a Redis that stops answering fails
+        # requests (and the readiness check) in seconds instead of
+        # holding every worker thread indefinitely.
+        _redis_timeout = float(os.environ.get("REDIS_SOCKET_TIMEOUT_SECONDS") or "5")
+        self.SESSION_REDIS = redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            socket_connect_timeout=_redis_timeout,
+            socket_timeout=_redis_timeout,
+        )
         self.SESSION_PERMANENT = True
         self.PERMANENT_SESSION_LIFETIME = timedelta(days=int(os.environ.get("SESSION_LIFETIME_DAYS", "7")))
         # SESSION_USE_SIGNER is deliberately omitted: Flask-Session 0.8.0
@@ -358,6 +367,17 @@ class Config:
 
         self.CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")
         self.CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
+        # How long Redis waits before handing a job a worker took but never
+        # acknowledged to another worker (app.ai_jobs.queues).
+        self.CELERY_VISIBILITY_TIMEOUT_SECONDS = float(os.environ.get("CELERY_VISIBILITY_TIMEOUT_SECONDS") or "3600")
+
+        # F-05 (app/observability.py): log format, and optional error
+        # tracking - off unless SENTRY_DSN is set.
+        self.LOG_FORMAT = (os.environ.get("LOG_FORMAT") or "text").lower()
+        self.LOG_LEVEL = (os.environ.get("LOG_LEVEL") or "INFO").upper()
+        self.SENTRY_DSN = os.environ.get("SENTRY_DSN", "")
+        self.SENTRY_TRACES_SAMPLE_RATE = float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE") or "0")
+        self.APP_RELEASE = release_from_environment()
 
 
 class DevelopmentConfig(Config):
@@ -432,6 +452,9 @@ class TestingConfig(Config):
         # (app/__init__.py).
         self.EMAIL_VERIFICATION_REQUIRED = False
 
+        # Never report a test run's errors to a real Sentry project.
+        self.SENTRY_DSN = ""
+
 
 class ProductionConfig(Config):
     def __init__(self):
@@ -441,6 +464,8 @@ class ProductionConfig(Config):
         self.ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "false").lower() == "true"
         # Never run AI work in the request workers in production (F11).
         self.AI_JOB_DISPATCH = "celery"
+        # One JSON object per line, for the log platform to search (F-05).
+        self.LOG_FORMAT = (os.environ.get("LOG_FORMAT") or "json").lower()
 
 
 CONFIG_BY_NAME = {

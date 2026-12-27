@@ -210,7 +210,8 @@ def create_invitation(
         sender(to=normalized_email, subject=subject, body=body)
         email_delivery = "sent"
     except EmailDeliveryError:
-        current_app.logger.warning("Failed to send invitation email to %s", normalized_email, exc_info=True)
+        # Logged by ID, not address: logs stay free of personal data (F-05).
+        current_app.logger.warning("Failed to send invitation email for invitation %s", invitation.id, exc_info=True)
         email_delivery = "failed"
 
     return invitation, email_delivery

@@ -29,6 +29,11 @@ def _verification_on(app):
     # fakeredis instances share one in-process server across apps, so the
     # per-address email counters would otherwise carry over between tests.
     app.config["SESSION_REDIS"].flushdb()
+    # Clean before as well as after: rows left by anything else that used
+    # this database (an e2e run, an interrupted test) must not count.
+    with app.app_context():
+        db.session.query(PendingRegistration).delete()
+        db.session.commit()
     yield
     with app.app_context():
         db.session.query(PendingRegistration).delete()

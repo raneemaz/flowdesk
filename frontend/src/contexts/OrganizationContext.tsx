@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { listOrganizations } from "@/api/organizations";
 import { useAuth } from "@/contexts/AuthContext";
+import { setErrorTrackingOrganization } from "@/lib/errorTracking";
 import type { MembershipPublic } from "@/types/organization";
 
 export const ORGANIZATIONS_QUERY_KEY = ["organizations"] as const;
@@ -99,6 +100,9 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(storageKey(user.id), activeMembership.organization.id);
     }
   }, [activeMembership, activeOrganizationId, user]);
+
+  // Error reports carry the active organization's ID (F-05).
+  useEffect(() => setErrorTrackingOrganization(activeMembership?.organization.id ?? null), [activeMembership]);
 
   const value = useMemo(
     () => ({ memberships, activeMembership, isLoading: isPending, switchOrganization }),

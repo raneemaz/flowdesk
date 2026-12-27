@@ -97,6 +97,12 @@ def test_the_health_check_is_served_without_the_secret(fresh_app):
     assert app.test_client().get("/api/v1/health").status_code == 200
 
 
+def test_the_readiness_check_is_served_without_the_secret(fresh_app):
+    app = fresh_app(TRUSTED_PROXY_HOPS="2", TRUSTED_PROXY_SECRET=SECRET)
+
+    assert app.test_client().get("/api/v1/health/ready").status_code == 200
+
+
 def test_spoofed_forwarded_for_cannot_dodge_the_login_limit_through_cloudflare(fresh_app):
     app = fresh_app(TRUSTED_PROXY_HOPS="2", TRUSTED_PROXY_SECRET=SECRET, RATELIMIT_ENABLED="true")
     client = app.test_client()

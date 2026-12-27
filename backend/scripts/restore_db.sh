@@ -2,6 +2,8 @@
 # FD-065. Restores a backup produced by backup_db.sh. Destructive -
 # this replaces data in whatever database DATABASE_URL points at, so
 # double-check that value before running this against production.
+# Restore into a new, empty database, never over the live one
+# (docs/OPERATIONS.md, section 5).
 #
 # Usage: DATABASE_URL=postgresql://... ./scripts/restore_db.sh backups/flowdesk-....sql.gz
 set -euo pipefail

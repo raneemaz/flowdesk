@@ -22,6 +22,7 @@ from app.health.routes import health_bp
 from app.invitations.routes import invitations_bp
 from app.invoices.routes import invoices_bp
 from app.notifications.routes import notifications_bp
+from app.observability import configure_logging, init_error_tracking, init_request_ids
 from app.organizations.logo import max_logo_bytes
 from app.organizations.routes import MULTIPART_OVERHEAD_BYTES, organizations_bp
 from app.payments.routes import payments_bp
@@ -54,6 +55,11 @@ def create_app(config_name=None):
     app.request_class = FlowDeskRequest
     app.config.from_object(CONFIG_BY_NAME[config_name]())
     app.config["ENV_NAME"] = config_name
+
+    # F-05: logging and error tracking first, so start-up problems
+    # below are logged and reported too.
+    configure_logging(app)
+    init_error_tracking(app)
 
     if config_name == "production" and not app.config["SECRET_KEY"]:
         raise RuntimeError("FLASK_SECRET_KEY must be set in the environment for production.")
@@ -127,13 +133,17 @@ def create_app(config_name=None):
     # F24: before anything else on every request (health included),
     # empty a session that was ended for good, so a copy a late
     # in-flight request wrote back is deleted instead of re-saved.
+    # F-05: before every other hook, so all their log lines carry it.
+    init_request_ids(app)
     app.before_request(clear_revoked_session)
     limiter.init_app(app)
     cors.init_app(
         app,
         resources={f"{API_PREFIX}/*": {"origins": app.config["FRONTEND_URL"]}},
         supports_credentials=True,
-        allow_headers=["Content-Type", "X-CSRF-Token"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        # Lets the frontend show the ID when something goes wrong (F-05).
+        expose_headers=["X-Request-ID"],
         methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     )
 

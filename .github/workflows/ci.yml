@@ -10,6 +10,10 @@ on:
     branches: [main, master]
   pull_request:
 
+# The jobs only read the repository.
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -54,6 +58,15 @@ jobs:
         run: python -m flask db upgrade
       - name: Run backend tests
         run: python -m pytest -q
+      # F-19: known vulnerabilities in pinned dependencies fail the build.
+      # Ignored, with the reason: GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath
+      # integer division crash) - no fixed release yet, and nothing in
+      # the app or its dependencies calls ImageMath (checked 2026-12-27).
+      # Drop the ignore once Pillow ships a fix.
+      - name: Audit Python dependencies
+        run: |
+          pip install pip-audit==2.9.0
+          pip-audit -r requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   frontend:
     runs-on: ubuntu-latest
@@ -75,3 +88,62 @@ jobs:
         run: npm run test
       - name: Build
         run: npm run build
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  # F-19: the real-browser journeys (frontend/e2e) against a real backend
+  # and a throwaway Postgres. Playwright starts both servers itself on
+  # their own ports (frontend/playwright.config.ts).
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flowdesk
+          POSTGRES_PASSWORD: flowdesk_ci
+          POSTGRES_DB: flowdesk_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      FLASK_ENV: testing
+      FLASK_SECRET_KEY: ci-test-secret-not-for-production
+      TEST_DATABASE_URL: postgresql+psycopg://flowdesk:flowdesk_ci@localhost:5432/flowdesk_e2e
+      E2E_DATABASE_URL: postgresql+psycopg://flowdesk:flowdesk_ci@localhost:5432/flowdesk_e2e
+      E2E_PYTHON: python
+      FLASK_APP: wsgi.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WeasyPrint's system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 \
+            libcairo2 libgdk-pixbuf-2.0-0 libffi8 shared-mime-info fonts-liberation
+      - name: Install Python dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+      - name: Apply migrations to the e2e database
+        working-directory: backend
+        run: python -m flask db upgrade
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      # The config uses the installed Google Chrome (channel "chrome"),
+      # which GitHub's Ubuntu runners include.
+      - name: Run the e2e tests
+        working-directory: frontend
+        run: npx playwright test

@@ -48,4 +48,10 @@ EXPOSE 10000
 # Render - actually expands; Render defaults to 10000 if unset, but
 # every platform's own assigned port should always be respected over a
 # hardcoded one.
-CMD gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 2 --timeout 60 wsgi:app
+# Access log (F-05): one line per request with its X-Request-ID, the
+# path without its query string (reset and invitation tokens can travel
+# there) and no client address.
+CMD gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 2 --timeout 60 \
+    --access-logfile - \
+    --access-logformat '%(m)s %(U)s %(s)s %(b)s %(M)sms request_id=%({x-request-id}o)s' \
+    wsgi:app
