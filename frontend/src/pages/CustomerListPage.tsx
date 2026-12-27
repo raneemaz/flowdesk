@@ -23,6 +23,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { createCustomerSchema, type CreateCustomerFormValues } from "@/features/customers/schemas";
 import type { CustomerStatus } from "@/types/customer";
+import { countActiveFilters, FilterPanel } from "@/components/FilterPanel";
 
 const PER_PAGE = 20;
 
@@ -181,7 +182,7 @@ export function CustomerListPage() {
           </DialogContent>
         </Dialog>
 
-        <form className="grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-4 sm:flex sm:flex-wrap sm:items-end" onSubmit={applyFilters}>
+        <FilterPanel onSubmit={applyFilters} activeCount={countActiveFilters(appliedFilters)}>
           <div className="flex min-w-[180px] flex-1 flex-col gap-1.5">
             <Label htmlFor="search">Search</Label>
             <Input
@@ -207,7 +208,7 @@ export function CustomerListPage() {
           <Button type="button" variant="outline" onClick={clearFilters}>
             Clear
           </Button>
-        </form>
+        </FilterPanel>
 
         {isPending && <p className="text-sm text-foreground/70">Loading customers…</p>}
 

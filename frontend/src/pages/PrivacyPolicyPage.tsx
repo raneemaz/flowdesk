@@ -171,7 +171,8 @@ const SECTIONS: LegalSection[] = [
         <li>Account details: for as long as your account exists.</li>
         <li>
           Workspace content: until the organization deletes it or asks us to delete its workspace. Deleting a task or
-          customer request in FlowDesk removes it permanently.
+          customer request in FlowDesk removes it permanently, but the activity record keeps an entry saying who
+          deleted it and when, including its title.
         </li>
         <li>Activity records: for the life of the organization, as its audit trail.</li>
         <li>Sign-in sessions: up to 7 days.</li>

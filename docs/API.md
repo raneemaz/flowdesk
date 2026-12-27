@@ -606,7 +606,10 @@ such membership" from "that membership belongs to someone else's org."
   `{"name": "...", "description"?: "...", "manager_membership_id"?: "uuid"}`.
   `name` is required and trimmed (a whitespace-only name is a `422`,
   not silently accepted); `status` isn't accepted here - a new
-  department always starts `active`.
+  department always starts `active`. `409 DEPARTMENT_NAME_TAKEN` if
+  an active department in the org already has the same name, compared
+  case-insensitively after trimming (F-16). Inactive departments don't
+  count, so a retired name can be reused.
 - `GET /organizations/{organization_id}/departments` - list every
   department for the org, any status (deactivation never hides
   history, same convention as membership/invitation listing), sorted
@@ -619,7 +622,11 @@ such membership" from "that membership belongs to someone else's org."
   is a "clearable" concept) and return `422` if sent as `null`. `404`
   if the department doesn't exist or belongs to a different
   organization - indistinguishable from "doesn't exist", same
-  object-level-check convention as invitations.
+  object-level-check convention as invitations. `409
+  DEPARTMENT_NAME_TAKEN` when a rename, or reactivating with
+  `status: "active"`, would give two active departments the same name;
+  the check runs before anything changes, so a refused request leaves
+  the department as it was.
 - `DELETE /organizations/{organization_id}/departments/{department_id}`
   - deactivate (see above). Idempotent - deactivating an
   already-inactive department is a `200` no-op, not an error. Same

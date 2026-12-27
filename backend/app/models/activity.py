@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -60,6 +60,10 @@ class ActivityLog(UUIDPrimaryKeyMixin, db.Model):
     """
 
     __tablename__ = "activity_logs"
+    __table_args__ = (
+        # F-25: the Activity page filters by organization, newest first.
+        Index("ix_activity_logs_org_created_at", "organization_id", text("created_at DESC")),
+    )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True

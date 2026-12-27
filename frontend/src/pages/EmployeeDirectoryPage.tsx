@@ -17,6 +17,7 @@ import { canInviteEmployees, canManageDepartments } from "@/features/employees/p
 import { InviteEmployeeDialog } from "@/features/invitations/InviteEmployeeDialog";
 import type { EmployeeProfileStatus } from "@/types/employee";
 import type { MembershipRole } from "@/types/organization";
+import { countActiveFilters, FilterPanel } from "@/components/FilterPanel";
 
 const PER_PAGE = 20;
 
@@ -136,7 +137,7 @@ export function EmployeeDirectoryPage() {
           </div>
         )}
 
-        <form className="grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-4 sm:flex sm:flex-wrap sm:items-end" onSubmit={applyFilters}>
+        <FilterPanel onSubmit={applyFilters} activeCount={countActiveFilters(appliedFilters)}>
           <div className="flex min-w-[180px] flex-1 flex-col gap-1.5">
             <Label htmlFor="search">Search by name</Label>
             <Input
@@ -202,7 +203,7 @@ export function EmployeeDirectoryPage() {
           <Button type="button" variant="outline" onClick={clearFilters}>
             Clear
           </Button>
-        </form>
+        </FilterPanel>
 
         {isPending && <p className="text-sm text-foreground/70">Loading employees…</p>}
 

@@ -92,7 +92,7 @@ export function TaskBoardPage() {
                     const nextStatuses = statusOptionsFor(task.status, canManage);
                     return (
                       <div key={task.id} className="flex flex-col gap-2 rounded-md border border-border bg-background p-3">
-                        <Link to={`/tasks/${task.id}`} className="text-sm font-medium text-primary hover:underline">
+                        <Link to={`/tasks/${task.id}`} className="inline-flex min-h-6 items-center text-sm font-medium text-primary hover:underline">
                           {task.title}
                         </Link>
                         <p className="text-xs text-foreground/70">
@@ -114,6 +114,7 @@ export function TaskBoardPage() {
                                 type="button"
                                 variant="outline"
                                 size="sm"
+                                className="pointer-coarse:h-11"
                                 onClick={() => void moveTask(task, nextStatus)}
                               >
                                 {STATUS_LABELS[nextStatus]}

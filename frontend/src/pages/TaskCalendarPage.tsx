@@ -173,7 +173,7 @@ export function TaskCalendarPage() {
                         type="button"
                         aria-label={`Add a task for ${iso}`}
                         title="Add a task"
-                        className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground/60 hover:bg-primary/10 hover:text-primary group-hover:text-primary"
+                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/60 pointer-coarse:h-11 pointer-coarse:w-11 hover:bg-primary/10 hover:text-primary group-hover:text-primary"
                         onClick={(event) => {
                           event.stopPropagation();
                           setCreateDialogDay(iso);
@@ -204,13 +204,13 @@ export function TaskCalendarPage() {
                         event.stopPropagation();
                         setOpenTask(task);
                       }}
-                      className={`cursor-pointer truncate rounded px-1 text-left text-xs hover:underline ${chipClass(task)}`}
+                      className={`min-h-6 cursor-pointer truncate rounded px-1 text-left text-xs leading-6 hover:underline ${chipClass(task)}`}
                       title={`${task.title} (${STATUS_LABELS[task.status]})`}
                     >
                       {task.title}
                     </button>
                   ))}
-                  {!isPhone && calendarDay && moreButton(calendarDay, "px-1 text-xs")}
+                  {!isPhone && calendarDay && moreButton(calendarDay, "min-h-6 px-1 text-xs leading-6")}
                 </div>
               );
             })}
@@ -239,7 +239,7 @@ export function TaskCalendarPage() {
                     </li>
                   ))}
                 </ul>
-                {moreButton(day, "mt-1.5 px-3 text-sm")}
+                {moreButton(day, "mt-1.5 min-h-6 px-3 text-sm pointer-coarse:min-h-11")}
               </div>
             ))}
           </section>

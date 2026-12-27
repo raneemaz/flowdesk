@@ -15,6 +15,7 @@ import { canManageInvoices, canViewFinancialReports } from "@/features/invoices/
 import { PerCurrencyStats } from "@/features/money/PerCurrencyStats";
 import { formatMoney } from "@/lib/money";
 import type { CurrencyTotals, InvoiceStatus } from "@/types/invoice";
+import { countActiveFilters, FilterPanel } from "@/components/FilterPanel";
 
 const PER_PAGE = 20;
 
@@ -111,7 +112,7 @@ export function InvoiceListPage() {
           </div>
         )}
 
-        <form className="grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-4 sm:flex sm:flex-wrap sm:items-end" onSubmit={applyFilters}>
+        <FilterPanel onSubmit={applyFilters} activeCount={countActiveFilters(appliedFilters)}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="status-filter">Status</Label>
             <Select
@@ -161,7 +162,7 @@ export function InvoiceListPage() {
           <Button type="button" variant="outline" onClick={clearFilters}>
             Clear
           </Button>
-        </form>
+        </FilterPanel>
 
         {isPending && <p className="text-sm text-foreground/70">Loading invoices…</p>}
 
