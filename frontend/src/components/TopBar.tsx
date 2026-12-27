@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Bell, LogOut, Menu } from "lucide-react";
 
-import { listNotifications } from "@/api/notifications";
+import { NOTIFICATION_REFRESH_MS, listNotifications } from "@/api/notifications";
 import { Button } from "@/components/ui/button";
 import { OrganizationSwitcher } from "@/components/OrganizationSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
@@ -46,6 +46,8 @@ export function TopBar({ onMenuClick }: TopBarProps = {}) {
     queryKey: ["notifications-unread-count", organizationId],
     queryFn: () => listNotifications(organizationId, { unreadOnly: true, page: 1, perPage: 1 }),
     enabled: Boolean(organizationId),
+    refetchInterval: NOTIFICATION_REFRESH_MS,
+    refetchOnWindowFocus: true,
   });
   const unreadCount = unreadCountData?.meta.total ?? 0;
 

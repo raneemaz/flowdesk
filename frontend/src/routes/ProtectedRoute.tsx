@@ -20,6 +20,18 @@ export function ProtectedRoute() {
     );
   }
 
+  if (status === "unreachable") {
+    // F-10: the server didn't answer, so whether there's a session is
+    // unknown. AuthProvider keeps checking; don't send them to log in.
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
+        <p role="status" className="max-w-sm text-center text-sm text-foreground/80">
+          Can't reach FlowDesk. Retrying… Check your connection; this page will continue once the server answers.
+        </p>
+      </main>
+    );
+  }
+
   if (status === "unauthenticated") {
     // A signed-out visit to the front door shows the public landing page;
     // any deeper link goes to login and comes back afterwards.

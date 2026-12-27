@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import {
+  NOTIFICATION_REFRESH_MS,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -38,6 +39,8 @@ export function NotificationsPage() {
     queryKey,
     queryFn: () => listNotifications(organizationId, { unreadOnly, page, perPage: PER_PAGE }),
     enabled: Boolean(organizationId),
+    refetchInterval: NOTIFICATION_REFRESH_MS,
+    refetchOnWindowFocus: true,
   });
 
   // Drives "Mark all read"'s enabled state off the org-wide unread

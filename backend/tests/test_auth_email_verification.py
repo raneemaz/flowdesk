@@ -275,7 +275,12 @@ def test_emails_contain_only_fixed_wording(client, app, outbox):
 
 def test_a_re_sent_link_states_its_real_remaining_validity(client, app, outbox):
     _register(client)
-    assert "expires in about 23 hours" in outbox[-1]["body"]  # just under 24h left
+    # A brand-new link has 24 hours left, or a hair under if the clock
+    # ticked between creating it and wording the email (hours are
+    # rounded down). On Windows both reads often land on the same clock
+    # tick, so "about 24 hours" is as correct as "about 23 hours"; the
+    # test used to accept only the latter and failed now and then.
+    assert re.search(r"expires in about 2[34] hours", outbox[-1]["body"])
 
     # Twenty hours later the same link is re-sent: it keeps its expiry,
     # and the email says so instead of promising another 24 hours.

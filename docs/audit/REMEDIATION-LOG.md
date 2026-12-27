@@ -516,5 +516,114 @@ In total, **15 new tests failed** before the fix. The frontend mirrored the same
 | --- | --- |
 | F-04 linear request workflow (D3) | FIXED AND VERIFIED |
 
-All verification is local. Nothing in Stage 4 is committed yet.
+All verification is local. Stage 4 was committed to `security/apply-patches` as `dc771aa` on 2026-12-28, with the owner's approval.
+
+## Stage 5: frontend resilience (F-08, F-09, F-10, F-12, F-23) and the two flaky tests
+
+Each finding was reproduced against the current code with a failing test first, then fixed, then checked in the preview (:5174 → :5001).
+
+### F-08: unknown URLs and render errors showed React Router's developer screen
+
+- **Reproduction:** no catch-all route and no `errorElement` in `src/routes/router.tsx`. The new tests failed: `/this-page-does-not-exist` and a page that throws.
+- **Fix:**
+  - `src/pages/StatusPages.tsx` (new) has two pages:
+    - `NotFoundPage`: "Page not found" and "Go to FlowDesk".
+    - `RouteErrorPage`: "Something went wrong", **Reload the page** and "Go to FlowDesk". It shows no error text; the details go to the console.
+  - `router.tsx` now exports `routes`, wrapped in a root route whose `errorElement` is `RouteErrorPage`, with a `*` catch-all.
+  - A chunk that fails to load after a deploy lands on the same recoverable screen.
+  - Reporting to an error tracker is F-05 (Stage 6); for now the error is logged to the console only.
+- **Tests:** `src/routes/errorRoutes.test.tsx` (2).
+- **Browser:** `/this-page-does-not-exist` shows the FlowDesk "Page not found" card.
+- **Status: FIXED AND VERIFIED**
+
+### F-09: an expired or revoked session left the app shell up, with "Authentication required." in each panel
+
+- **Reproduction:** nothing reacted to a 401 after start-up. The new tests failed.
+- **Fix:**
+  - `src/api/client.ts`: a 401 with `UNAUTHENTICATED` or `SESSION_ENDED` notifies `onSessionLost` listeners. A wrong password (`INVALID_CREDENTIALS`) does not.
+  - `AuthContext` listens. A signed-in tab then drops its cache and CSRF token, sets `sessionEnded` and becomes unauthenticated. `ProtectedRoute` then sends the user to `/login` with `state.from`.
+  - The login page says "Your session ended. Log in again to pick up where you left off."
+  - This is done in the API client rather than in React Query, because most saves call the API directly.
+- **Tests:**
+  - `client.test.ts` (+3): both codes notify; `INVALID_CREDENTIALS` and 403 don't.
+  - `AuthContext.test.tsx` (+2): signs out, clears the cache and token, and remembers why; the start-up 401 of a logged-out visitor is ignored.
+- **Browser:** I ended the session from the second tab (`POST /auth/logout`, same cookie) and clicked *Requests* in the first. It went to `/login` with the notice, the stale token was removed, and `from` was `/requests`. Logging in returned to Requests.
+- **Status: FIXED AND VERIFIED**
+
+### F-10: server outages looked like being logged out; non-JSON errors crashed parsing
+
+- **Reproduction:** `response.json()` was unguarded, and a failed start-up check of any kind meant "unauthenticated". The new tests failed.
+- **Fix:**
+  - `client.ts`:
+    - A reply that isn't JSON (a proxy's 502/504 page, or the dev proxy with the backend down) becomes `ApiError(status, "SERVER_UNAVAILABLE")`.
+    - A failed connection becomes `ApiError(0, "NETWORK_ERROR")`.
+    - Both carry "Can't reach FlowDesk right now…" and mark the server unreachable (`onConnectionChange`). The next reply marks it reachable again.
+    - JSON 503s from the API itself (e.g. the AI provider) are unchanged.
+  - `AuthContext`: an unreachable start-up check sets the new status `unreachable` and checks again every 5 s, instead of logging out.
+  - `ProtectedRoute` shows "Can't reach FlowDesk. Retrying…" while unreachable.
+  - `ConnectionBanner` (new, in `DashboardLayout`) shows the same message while the app is open. It refetches the page's active data every 10 s until the server answers, then disappears.
+- **Tests:**
+  - `client.test.ts` (+4): non-JSON 502; network error; unreachable then reachable; a 401 isn't counted as unreachable.
+  - `AuthContext.test.tsx` (+1): unreachable, then authenticated on the next check.
+  - `ConnectionBanner.test.tsx` (1).
+- **Browser:**
+  - With the preview backend stopped, clicking *Tasks* kept the user on `/tasks`: the banner said "Can't reach FlowDesk. Retrying…" and the panel said "Can't reach FlowDesk right now…".
+  - A full reload with it still down stayed on `/tasks` and showed the retrying screen, not the login page.
+  - After I started the backend, the page recovered on its own within about 1 s and the banner went away.
+- **Status: FIXED AND VERIFIED**
+
+### F-12: the notification badge and list never refreshed while the app was open
+
+- **Reproduction:** the unread-count query was fetched once and the app-wide `refetchOnWindowFocus` was false. The new tests failed.
+- **Fix:** `NOTIFICATION_REFRESH_MS = 60_000` (`api/notifications.ts`). The TopBar badge and the Notifications page list refetch every minute and when the user returns to the tab. Polling pauses while the tab is hidden (React Query's default).
+- **Tests:** `TopBar.test.tsx` (+2): every minute (fake timers), and when the user returns to the tab.
+- **Browser:** I added one unread notification for the preview owner directly in `patchpreview`. With the page left open on Customers, the badge went from 20000 to **20001** without a reload.
+- **Status: FIXED AND VERIFIED**
+
+### F-23: a half-built invoice was lost on Back or a sidebar click
+
+- **Reproduction:** no `beforeunload` or `useBlocker` anywhere. The new tests failed.
+- **Fix:**
+  - `src/lib/useUnsavedChangesGuard.tsx` (new):
+    - While the form has unsaved changes, leaving the page (a link, Back, the sidebar) asks "Leave without saving?" with *Keep it* and *Leave page*.
+    - A reload or tab close gets the browser's own warning.
+    - After a successful save, `allowLeave()` lets the redirect through.
+  - Used on `InvoiceFormPage` (new and edit). Picking a customer now counts as a change.
+  - Dialogs (new task, new request) aren't covered. They close only on an explicit Cancel or Escape, not on navigation.
+- **Tests:** `InvoiceFormPage.test.tsx` (+3): asks and stays on *Keep it*, then leaves on *Leave page*; an untouched form leaves without asking; `beforeunload` is cancelled while there are changes. The existing create and update tests confirm a save still redirects.
+- **Browser:** on *New invoice* I typed a note and clicked *Customers* in the sidebar. The dialog appeared; *Keep it* stayed with the note intact; clicking again and choosing *Leave page* went to `/customers`.
+- **Status: FIXED AND VERIFIED**
+
+### The two flaky tests
+
+- **Backend: `test_auth_email_verification.py::test_a_re_sent_link_states_its_real_remaining_validity`.**
+  - The app was right and the test was wrong. A brand-new link has exactly 24 hours left when creating it and wording the email land on the same Windows clock tick, so "about 24 hours" is correct.
+  - The test now accepts "about 23" or "about 24 hours". Its later checks (4 hours, 10 minutes) are unchanged.
+  - Passed **5 of 5** alone, plus the full run below.
+- **Frontend: `src/integration/ownerTasksJourney.test.tsx`.**
+  - It mounts the whole app, whose pages are code-split. Under load, finding the page's content took longer than Testing Library's 1 s default.
+  - `integration/testHelpers.tsx` now sets `asyncUtilTimeout` to 5 s. It applies only to the integration files, because Vitest isolates each file.
+  - The flake can't be reproduced on demand. Evidence: the full frontend suite passed **twice in a row while the full backend suite was running**, the condition under which it used to fail.
+
+## Stage 5 result (2026-12-28)
+
+| Check | After Stage 4 | After Stage 5 |
+| --- | --- | --- |
+| Backend, full suite (`patchtest`) | 1795 passed, 1 failed (flaky), 1 skipped | **1796 passed, 0 failed, 1 skipped** (14 min, while the frontend suite ran twice) |
+| Frontend, `vitest run` | 63 files, 317 tests | **65 files, 335 tests, 0 failed**, twice, while the backend suite ran |
+| Frontend, `tsc -b --noEmit` | clean | **clean** |
+
+- **Preview data added for the checks (patchpreview only):** one unread "You were assigned a task" notification for the preview owner. The preview session was ended once (F-09) and logged in again.
+
+| Finding | Status |
+| --- | --- |
+| F-08 developer error screen | FIXED AND VERIFIED |
+| F-09 expired session leaves the shell up | FIXED AND VERIFIED |
+| F-10 outage looks like a logout; non-JSON crash | FIXED AND VERIFIED |
+| F-12 notifications never refresh | FIXED AND VERIFIED |
+| F-23 unsaved invoice lost | FIXED AND VERIFIED (invoice form; dialogs not covered) |
+| Flaky backend email-link test | FIXED (test assumption) |
+| Flaky `ownerTasksJourney` | MITIGATED (not reproducible on demand; passed twice under load) |
+
+All verification is local. Nothing in Stage 5 is committed yet.
 

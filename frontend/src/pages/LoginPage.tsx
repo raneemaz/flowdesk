@@ -28,7 +28,7 @@ interface LocationState {
 }
 
 export function LoginPage() {
-  const { login, status } = useAuth();
+  const { login, status, sessionEnded } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [formError, setFormError] = useState<string | null>(null);
@@ -113,6 +113,11 @@ export function LoginPage() {
       <div className="w-full max-w-sm rounded-md border border-border bg-card p-4 sm:p-6 shadow-sm">
         <h1 className="mb-6 text-xl font-semibold">Log in to FlowDesk</h1>
 
+        {sessionEnded && (
+          <p role="status" className="mb-4 rounded-md border border-border bg-card px-3 py-2 text-sm">
+            Your session ended. Log in again to pick up where you left off.
+          </p>
+        )}
         {emailVerified && (
           <p className="mb-4 rounded-md bg-success/10 px-3 py-2 text-sm text-success">
             Account created. Log in to continue.

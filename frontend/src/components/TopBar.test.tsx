@@ -67,6 +67,42 @@ describe("TopBar", () => {
     expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
   });
 
+  it("refreshes the unread badge every minute while the app is open (F-12)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([MEMBERSHIP]);
+    const unread = vi.spyOn(notificationsApi, "listNotifications").mockResolvedValue({
+      notifications: [],
+      meta: { page: 1, per_page: 1, total: 2, total_pages: 2 },
+    });
+
+    renderTopBar();
+    expect(await screen.findByRole("link", { name: "Notifications (2)" })).toBeInTheDocument();
+
+    unread.mockResolvedValue({ notifications: [], meta: { page: 1, per_page: 1, total: 3, total_pages: 3 } });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByRole("link", { name: "Notifications (3)" })).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it("refreshes the unread badge when the user comes back to the tab (F-12)", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([MEMBERSHIP]);
+    const unread = vi.spyOn(notificationsApi, "listNotifications").mockResolvedValue({
+      notifications: [],
+      meta: { page: 1, per_page: 1, total: 2, total_pages: 2 },
+    });
+
+    renderTopBar();
+    expect(await screen.findByRole("link", { name: "Notifications (2)" })).toBeInTheDocument();
+
+    unread.mockResolvedValue({ notifications: [], meta: { page: 1, per_page: 1, total: 5, total_pages: 5 } });
+    fireEvent(window, new Event("visibilitychange"));
+
+    expect(await screen.findByRole("link", { name: "Notifications (5)" })).toBeInTheDocument();
+  });
+
   it("still renders a logout button with no active organization", async () => {
     vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
     vi.spyOn(organizationsApi, "listOrganizations").mockResolvedValue([]);

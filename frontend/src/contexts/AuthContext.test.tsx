@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as authApi from "@/api/auth";
-import { ApiError } from "@/api/client";
+import { apiFetch, ApiError } from "@/api/client";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { queryClient } from "@/lib/queryClient";
 import type { UserPublic } from "@/types/user";
@@ -11,10 +11,11 @@ const USER: UserPublic = { id: "u1", name: "Ada", email: "ada@example.com", stat
 const OTHER_USER: UserPublic = { id: "u2", name: "Bea", email: "bea@example.com", status: "active", created_at: "now" };
 
 function Probe() {
-  const { user, status, csrfToken, login, logout } = useAuth();
+  const { user, status, csrfToken, login, logout, sessionEnded } = useAuth();
   return (
     <div>
       <span data-testid="status">{status}</span>
+      <span data-testid="session-ended">{String(sessionEnded)}</span>
       <span data-testid="user">{user?.email ?? "none"}</span>
       <span data-testid="csrf">{csrfToken ?? "none"}</span>
       <button onClick={() => void login(OTHER_USER.email, "made-up-password")}>login</button>
@@ -302,3 +303,89 @@ describe("AuthProvider", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 });
+
+describe("AuthProvider when the session ends while the app is open (F-09)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    queryClient.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("signs the tab out, drops its cache and token, and remembers why", async () => {
+    sessionStorage.setItem("flowdesk:csrf_token", "stored-token");
+    vi.spyOn(authApi, "getCurrentUser").mockResolvedValue(USER);
+    seedPreviousUsersCache();
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("authenticated"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        status: 401,
+        json: () =>
+          Promise.resolve({ success: false, error: { code: "UNAUTHENTICATED", message: "Authentication required.", details: {} } }),
+      }),
+    );
+
+    await act(async () => {
+      await expect(apiFetch("/organizations/org-1/tasks")).rejects.toBeInstanceOf(ApiError);
+    });
+
+    expect(screen.getByTestId("status").textContent).toBe("unauthenticated");
+    expect(screen.getByTestId("user").textContent).toBe("none");
+    expect(screen.getByTestId("csrf").textContent).toBe("none");
+    expect(screen.getByTestId("session-ended").textContent).toBe("true");
+    expect(sessionStorage.getItem("flowdesk:csrf_token")).toBeNull();
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("ignores the 401 a logged-out visitor's start-up check gets", async () => {
+    vi.spyOn(authApi, "getCurrentUser").mockRejectedValue(new ApiError(401, "UNAUTHENTICATED", "nope", {}));
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("unauthenticated"));
+    expect(screen.getByTestId("session-ended").textContent).toBe("false");
+  });
+});
+
+describe("AuthProvider when the server can't be reached at start-up (F-10)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    queryClient.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("reports unreachable instead of logged out, and checks again", async () => {
+    const getCurrentUser = vi
+      .spyOn(authApi, "getCurrentUser")
+      .mockRejectedValueOnce(new ApiError(0, "NETWORK_ERROR", "Can't reach FlowDesk.", {}))
+      .mockResolvedValueOnce(USER);
+    sessionStorage.setItem("flowdesk:csrf_token", "stored-token");
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("unreachable"));
+    await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("authenticated"), { timeout: 8000 });
+    expect(getCurrentUser).toHaveBeenCalledTimes(2);
+  }, 10_000);
+});
+
