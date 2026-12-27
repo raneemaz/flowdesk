@@ -438,5 +438,83 @@ Failing tests written first:
 | --- | --- |
 | F-02 100-record caps (pickers, names, calendar, own membership, comments and history) | FIXED AND VERIFIED |
 
-All verification is local. Nothing in Stage 3 is committed yet.
+All verification is local. Stage 3 was committed to `security/apply-patches` as `a5e7ff6` on 2026-12-28, with the owner's approval.
+
+### F-04: the customer-request workflow was a one-way line (Stage 4)
+
+**Reproduction (current code).** `_REQUEST_TRANSITIONS` in `backend/app/customer_requests/service.py` allowed only `new → assigned → in_progress → waiting_for_customer → resolved → closed`. New failing tests showed that each move the audit named got **422**:
+- in_progress → resolved
+- waiting_for_customer → in_progress
+- resolved → in_progress
+- new/assigned → closed
+
+In total, **15 new tests failed** before the fix. The frontend mirrored the same chain (`features/requests/permissions.ts`), so the buttons didn't exist either.
+
+**Root cause.** FD-037 read FR-019's one-line list of states as the only allowed path. The owner decided otherwise (decision **D3**, 2026-12-27): add the four moves, with a required reason and Owner/Manager/Support only for closing early, and keep Closed terminal.
+
+**Fix.**
+- **Backend:**
+  - The transition table gains the four moves (D3).
+  - The assignee's own moves gain waiting_for_customer → in_progress ("customer replied"). Resolving, closing and reopening stay Owner/Manager/Support. These are exactly the roles with full `CUSTOMER_REQUEST_MANAGE` scope.
+  - A new optional `reason` on the status body:
+    - **required** (trimmed, non-blank) for new/assigned → closed;
+    - optional with any other real status change;
+    - `422` without a status change.
+    - It's stored as a `close_reason` (or `status_reason`) history entry. No migration: the history table already holds free text.
+  - The graph, role and reason checks now run before anything is written, so a refused move leaves no partial notes or history.
+  - Reopening keeps the earlier resolution notes and notifies the assignee (the existing "status changed" notification).
+  - Analytics already counts open requests by current status, so a reopened request counts as open again. There is no resolution-time metric that reopening could distort.
+- **Frontend:**
+  - `permissions.ts` mirrors the new table.
+  - Clearer button labels: **Reopen**, **Customer replied** and **Close without resolving**.
+  - Closing early opens a `CloseRequestDialog` that requires a reason.
+  - The history shows "*Name* closed it because: *reason*".
+- **Docs:** `docs/API.md` (a transition table with roles); `openapi.yaml` (the `reason` field and the endpoint description; validated).
+
+**Files.**
+- Backend: `app/customer_requests/service.py`, `schemas.py`, `routes.py`; `openapi.yaml`; `tests/test_customer_requests_status.py` (+26 cases; one old "skip" case, assigned → closed, removed because D3 now allows it with a reason).
+- Frontend: `src/features/requests/permissions.ts`, `src/features/requests/CloseRequestDialog.tsx` (new), `src/api/customerRequests.ts`, `src/pages/RequestDetailPage.tsx`, `src/pages/RequestDetailPage.test.tsx` (+4 tests).
+- Docs: `docs/API.md`.
+
+**Tests.**
+- **Backend:**
+  - Every new move by an owner.
+  - Closing new and assigned requests with a reason (history records it trimmed).
+  - Reason missing, empty or blank gives 422 and nothing is written.
+  - A reason over 10,000 characters, or a reason without a status change, gives 422.
+  - Closed stays terminal, even for a reopen.
+  - Reopening keeps the notes.
+  - Managers and Support can reopen and close early.
+  - The assignee can resume, but can't resolve, reopen or close early (403, nothing written).
+  - An accountant can't reopen (403).
+  - Reopening notifies the assignee.
+  - Results: the status file **45 passed**; all request, analytics and OpenAPI files **307 passed**.
+- **Frontend:** the request page **14 passed**: Customer replied as the assignee (no Resolved button); Reopen as owner; close requires a reason, then sends it; the close reason shows in the history. Full run **63 files, 317 tests**; `tsc` is clean.
+
+**Workflow check (preview :5174 → :5001, new code).**
+- On the preview's **"spam"** request (New), *Close without resolving* opened the dialog. Submitting empty showed "Say why this request is being closed." and sent nothing.
+- With a reason it closed. The history reads "Olive Owner closed it because: Spam, not a real customer request", and the page offers no further moves.
+- On **"Oven broken"** (Resolved), *Reopen* moved it to In Progress; the history keeps the earlier trail plus "Resolved to In Progress".
+- Then Waiting for Customer → *Customer replied* → Resolved, straight from In Progress. The buttons offered at each step matched the table. These three clicks were driven by a script in the page rather than by pointer. The history API shows the four new `status_changed` entries in order.
+- **Not checked in the browser:** the assignee and employee view. It's covered by the vitest and pytest role tests; the preview's employees have unusable passwords.
+
+**Status: FIXED AND VERIFIED** (locally).
+
+## Stage 4 result (2026-12-28)
+
+| Check | After Stage 3 | After Stage 4 |
+| --- | --- | --- |
+| Backend, full suite (`patchtest`, run alone) | 1773 passed, 1 failed (flaky), 1 skipped | **1795 passed, 1 failed, 1 skipped** (13 min) |
+| Frontend, `vitest run` | 63 files, 313 tests | **63 files, 317 tests, 0 failed** |
+| Frontend, `tsc -b --noEmit` | clean | **clean** |
+| OpenAPI spec validation | valid | **valid** |
+
+- The one failure is the same pre-existing flaky test as in Stage 3: `test_auth_email_verification.py::test_a_re_sent_link_states_its_real_remaining_validity`, caused by hours being rounded down on a coarse clock tick. It's unrelated to F-04 and still noted for Stage 5.
+- **Preview data changed for the check (patchpreview only):** the "spam" request is now closed with a reason; "Oven broken" went through reopen, waiting, resume and resolve, and is Resolved again.
+
+| Finding | Status |
+| --- | --- |
+| F-04 linear request workflow (D3) | FIXED AND VERIFIED |
+
+All verification is local. Nothing in Stage 4 is committed yet.
 

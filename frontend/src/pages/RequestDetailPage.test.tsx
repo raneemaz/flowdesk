@@ -200,6 +200,104 @@ describe("RequestDetailPage", () => {
     expect(screen.queryByRole("button", { name: "Resolved" })).not.toBeInTheDocument();
   });
 
+  it("lets the assignee resume work when the customer replies, but not resolve (F-04)", async () => {
+    mockAuthenticated("employee");
+    vi.spyOn(customerRequestsApi, "getRequest").mockResolvedValue({
+      ...SAMPLE_REQUEST,
+      status: "waiting_for_customer",
+      assignee_membership_id: "m2",
+    });
+    mockCommonQueries();
+    const statusSpy = vi
+      .spyOn(customerRequestsApi, "updateRequestStatus")
+      .mockResolvedValue({ ...SAMPLE_REQUEST, status: "in_progress" });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Customer replied" }));
+
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledWith("org-1", "r1", "in_progress", "csrf-abc"));
+    expect(screen.queryByRole("button", { name: "Resolved" })).not.toBeInTheDocument();
+  });
+
+  it("offers Reopen on a resolved request to an owner, and not to the assignee (F-04)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customerRequestsApi, "getRequest").mockResolvedValue({
+      ...SAMPLE_REQUEST,
+      status: "resolved",
+      assignee_membership_id: "m2",
+    });
+    vi.spyOn(customersApi, "getCustomer").mockResolvedValue(SAMPLE_CUSTOMER);
+    mockCommonQueries();
+    const statusSpy = vi
+      .spyOn(customerRequestsApi, "updateRequestStatus")
+      .mockResolvedValue({ ...SAMPLE_REQUEST, status: "in_progress" });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Reopen" }));
+
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledWith("org-1", "r1", "in_progress", "csrf-abc"));
+  });
+
+  it("closes a new request only with a reason (F-04)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customerRequestsApi, "getRequest").mockResolvedValue(SAMPLE_REQUEST);
+    vi.spyOn(customersApi, "getCustomer").mockResolvedValue(SAMPLE_CUSTOMER);
+    mockCommonQueries();
+    const statusSpy = vi
+      .spyOn(customerRequestsApi, "updateRequestStatus")
+      .mockResolvedValue({ ...SAMPLE_REQUEST, status: "closed" });
+    const user = userEvent.setup();
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Close without resolving" }));
+    await user.click(screen.getByRole("button", { name: "Close request" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Say why this request is being closed.");
+    expect(statusSpy).not.toHaveBeenCalled();
+
+    await user.type(screen.getByLabelText("Reason"), "Duplicate of an earlier request");
+    await user.click(screen.getByRole("button", { name: "Close request" }));
+
+    await waitFor(() =>
+      expect(statusSpy).toHaveBeenCalledWith(
+        "org-1",
+        "r1",
+        "closed",
+        "csrf-abc",
+        undefined,
+        "Duplicate of an earlier request",
+      ),
+    );
+  });
+
+  it("shows a close reason in the history (F-04)", async () => {
+    mockAuthenticated("owner");
+    vi.spyOn(customerRequestsApi, "getRequest").mockResolvedValue({ ...SAMPLE_REQUEST, status: "closed" });
+    vi.spyOn(customersApi, "getCustomer").mockResolvedValue(SAMPLE_CUSTOMER);
+    mockCommonQueries();
+    vi.spyOn(customerRequestsApi, "listRequestHistory").mockResolvedValue({
+      entries: [
+        {
+          id: "h1",
+          request_id: "r1",
+          actor_membership_id: "m2",
+          event_type: "close_reason",
+          previous_value: null,
+          new_value: "Spam",
+          created_at: "2026-12-27T10:00:00Z",
+        },
+      ],
+      meta: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    });
+
+    renderPage();
+
+    expect(await screen.findByText(/closed it because/)).toBeInTheDocument();
+    expect(screen.getByText("Spam")).toBeInTheDocument();
+  });
+
   it("posts a comment", async () => {
     mockAuthenticated("owner");
     vi.spyOn(customerRequestsApi, "getRequest").mockResolvedValue(SAMPLE_REQUEST);

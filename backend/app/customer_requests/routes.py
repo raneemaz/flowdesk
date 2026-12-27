@@ -169,6 +169,7 @@ def patch_customer_request_status(organization_id, request_id):
         actor_membership_id=g.current_membership.id,
         new_status=data.status,
         resolution_notes=data.resolution_notes,
+        reason=data.reason,
     )
 
     body = {"success": True, "message": "Customer request status updated", "data": customer_request.to_public_dict()}

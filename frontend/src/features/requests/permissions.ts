@@ -24,23 +24,42 @@ export function canAccessRequests(viewerRole: MembershipRole): boolean {
   return viewerRole !== "accountant";
 }
 
-// Mirrors app/customer_requests/service.py's _REQUEST_TRANSITIONS
-// exactly - strict and linear, no skipping a stage (FR-019 states a
-// single chain with no named exception).
+// Mirrors app/customer_requests/service.py's _REQUEST_TRANSITIONS:
+// FR-019's chain plus the four moves of decision D3 (F-04) - resolve
+// straight from in progress, resume when the customer replies, reopen
+// a resolved request, and close a new/assigned one with a reason.
+// Closed stays terminal.
 const STATUS_TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
-  new: ["assigned"],
-  assigned: ["in_progress"],
-  in_progress: ["waiting_for_customer"],
-  waiting_for_customer: ["resolved"],
-  resolved: ["closed"],
+  new: ["assigned", "closed"],
+  assigned: ["in_progress", "closed"],
+  in_progress: ["waiting_for_customer", "resolved"],
+  waiting_for_customer: ["in_progress", "resolved"],
+  resolved: ["in_progress", "closed"],
   closed: [],
 };
 
-// Mirrors app/customer_requests/service.py's _ASSIGNEE_ALLOWED_TRANSITIONS
-// exactly - the two "forward progress" moves an assignee may drive
-// themselves; resolving and closing are full-scope only (this task's
-// own acceptance criterion: "unauthorized users can't close requests").
-const ASSIGNEE_ALLOWED_TRANSITIONS = new Set<string>(["assigned->in_progress", "in_progress->waiting_for_customer"]);
+// Mirrors _ASSIGNEE_ALLOWED_TRANSITIONS: an assignee starts work, waits
+// on the customer and resumes. Resolving, closing and reopening are
+// full-scope only.
+const ASSIGNEE_ALLOWED_TRANSITIONS = new Set<string>([
+  "assigned->in_progress",
+  "in_progress->waiting_for_customer",
+  "waiting_for_customer->in_progress",
+]);
+
+// Mirrors _CLOSE_NEEDS_REASON: closing a request nobody worked on.
+export function needsCloseReason(current: RequestStatus, next: RequestStatus): boolean {
+  return next === "closed" && (current === "new" || current === "assigned");
+}
+
+// The button text for a move, where the target status alone would
+// mislead (resolved -> "In Progress" is really a reopen).
+export function transitionLabel(current: RequestStatus, next: RequestStatus, statusLabel: string): string {
+  if (current === "resolved" && next === "in_progress") return "Reopen";
+  if (current === "waiting_for_customer" && next === "in_progress") return "Customer replied";
+  if (needsCloseReason(current, next)) return "Close without resolving";
+  return statusLabel;
+}
 
 export function legalNextStatuses(current: RequestStatus): RequestStatus[] {
   return STATUS_TRANSITIONS[current];

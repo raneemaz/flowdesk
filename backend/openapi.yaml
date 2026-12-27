@@ -3521,14 +3521,19 @@ paths:
       tags: [CustomerRequests]
       summary: Move a customer request through its status workflow
       description: >
-        Requires CUSTOMER_REQUEST_MANAGE (never none). Strictly linear
-        workflow (new -> assigned -> in_progress -> waiting_for_customer
-        -> resolved -> closed), no skipping a stage. full scope (Owner/
-        Manager/CustomerSupport) may make any transition the graph
-        allows; assigned scope (the request's own assignee) may only
-        drive the two forward-progress moves (assigned -> in_progress,
-        in_progress -> waiting_for_customer) - resolving and closing
-        are full-scope only. resolution_notes, if given, is applied
+        Requires CUSTOMER_REQUEST_MANAGE (never none). Workflow: new ->
+        assigned -> in_progress -> waiting_for_customer -> resolved ->
+        closed, plus (F-04, decision D3) in_progress -> resolved,
+        waiting_for_customer -> in_progress, resolved -> in_progress
+        (reopen), and new/assigned -> closed with a required `reason`.
+        closed is terminal; any other move is 422
+        INVALID_STATUS_TRANSITION. full scope (Owner/Manager/
+        CustomerSupport) may make any of these; assigned scope (the
+        request's own assignee) only assigned -> in_progress,
+        in_progress -> waiting_for_customer and waiting_for_customer ->
+        in_progress (403 otherwise). `reason` without a status change,
+        or missing/blank where required, is 422 VALIDATION_ERROR with
+        details.reason. resolution_notes, if given, is applied
         regardless of whether status changes. See docs/API.md's
         Customer requests section for the full transition table.
       operationId: patchOrganizationCustomerRequestStatus
@@ -6655,6 +6660,16 @@ components:
         resolution_notes:
           type: string
           nullable: true
+        reason:
+          type: string
+          nullable: true
+          maxLength: 10000
+          description: >
+            F-04. Why the request is being closed before anyone worked on
+            it (spam, duplicate, withdrawn). Required for new/assigned ->
+            closed; optional with any other real status change; refused
+            without one. Recorded as a `close_reason` (or `status_reason`)
+            history entry.
 
     CustomerRequestPublic:
       type: object

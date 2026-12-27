@@ -29,7 +29,8 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useOrganization } from "@/contexts/OrganizationContext";
 import { canManageCustomers } from "@/features/customers/permissions";
 import { PRIORITY_OPTIONS, STATUS_LABELS } from "@/features/requests/constants";
-import { canManageRequests, statusOptionsFor } from "@/features/requests/permissions";
+import { CloseRequestDialog } from "@/features/requests/CloseRequestDialog";
+import { canManageRequests, needsCloseReason, statusOptionsFor, transitionLabel } from "@/features/requests/permissions";
 import {
   createRequestCommentSchema,
   resolutionNotesSchema,
@@ -128,6 +129,18 @@ export function RequestDetailPage() {
     } catch (submitError) {
       setAssignError(submitError instanceof ApiError ? submitError.message : "Could not update the assignee.");
     }
+  };
+
+  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
+
+  const onCloseWithReason = async (reason: string) => {
+    if (!csrfToken || !requestId) return;
+    try {
+      await updateRequestStatus(organizationId, requestId, "closed", csrfToken, undefined, reason);
+    } catch (closeError) {
+      throw new Error(closeError instanceof ApiError ? closeError.message : "Could not close the request.");
+    }
+    await invalidateRequest();
   };
 
   const onStatusChange = async (nextStatus: RequestStatus) => {
@@ -295,8 +308,16 @@ export function RequestDetailPage() {
           <div className="flex flex-wrap gap-2">
             {nextStatuses.length === 0 && <p className="text-sm text-foreground/70">No further status changes available.</p>}
             {nextStatuses.map((nextStatus) => (
-              <Button key={nextStatus} type="button" variant="outline" size="sm" onClick={() => void onStatusChange(nextStatus)}>
-                {STATUS_LABELS[nextStatus]}
+              <Button
+                key={nextStatus}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  needsCloseReason(request.status, nextStatus) ? setCloseDialogOpen(true) : void onStatusChange(nextStatus)
+                }
+              >
+                {transitionLabel(request.status, nextStatus, STATUS_LABELS[nextStatus])}
               </Button>
             ))}
           </div>
@@ -305,6 +326,7 @@ export function RequestDetailPage() {
               {statusError}
             </p>
           )}
+          <CloseRequestDialog open={closeDialogOpen} onOpenChange={setCloseDialogOpen} onClose={onCloseWithReason} />
         </div>
 
         <form
@@ -377,6 +399,19 @@ export function RequestDetailPage() {
           <ul className="flex flex-col gap-2">
             {(historyData?.entries ?? []).map((entry) => {
               const fieldLabel = entry.event_type.replace(/_changed$/, "").replace(/_/g, " ");
+              const actorName = entry.actor_membership_id
+                ? (nameById.get(entry.actor_membership_id) ?? "Someone")
+                : "Someone";
+              if (entry.event_type === "close_reason" || entry.event_type === "status_reason") {
+                return (
+                  <li key={entry.id} className="text-sm text-foreground/70">
+                    <span className="font-medium text-foreground">{actorName}</span>{" "}
+                    {entry.event_type === "close_reason" ? "closed it because" : "gave the reason"}:{" "}
+                    <span className="font-medium text-foreground">{entry.new_value}</span> on{" "}
+                    {new Date(entry.created_at).toLocaleString()}
+                  </li>
+                );
+              }
               return (
                 <li key={entry.id} className="text-sm text-foreground/70">
                   <span className="font-medium text-foreground">
