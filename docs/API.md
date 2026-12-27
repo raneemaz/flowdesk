@@ -1103,30 +1103,41 @@ past `new` never regresses its status - it's just an assignee swap.
 
 **`PATCH /organizations/{organization_id}/customer-requests/{request_id}/status`**
 - the workflow itself (FR-019: `new → assigned → in_progress →
-waiting_for_customer → resolved → closed`). Body: `{"status": "...",
-"resolution_notes"?: "..."}`. Checked in order:
+waiting_for_customer → resolved → closed`, plus the four moves of
+decision D3, F-04). Body: `{"status": "...", "resolution_notes"?:
+"...", "reason"?: "..."}`.
+
+| From | To | Who |
+| --- | --- | --- |
+| new | assigned (needs an assignee) | Owner, Manager, Support |
+| new, assigned | closed, **with a `reason`** (spam, duplicate, withdrawn) | Owner, Manager, Support |
+| assigned | in_progress | everyone with access, incl. the assignee |
+| in_progress | waiting_for_customer | everyone with access, incl. the assignee |
+| waiting_for_customer | in_progress (customer replied) | everyone with access, incl. the assignee |
+| in_progress, waiting_for_customer | resolved | Owner, Manager, Support |
+| resolved | in_progress (**reopen**) | Owner, Manager, Support |
+| resolved | closed | Owner, Manager, Support |
+
+`closed` is terminal. `reason` is required (non-blank after trimming)
+for new/assigned → closed, optional with any other real status change,
+and `422 VALIDATION_ERROR` (`details.reason`) without one; it is kept as
+a `close_reason` (or `status_reason`) history entry. Reopening keeps the
+earlier `resolution_notes`. Checked in order:
 
 1. **Object-level reach** - same as the detail endpoint; an
    `assigned`-scope caller acting on a request that isn't theirs is
    `403` before anything else.
-2. **`resolution_notes`**, if given, is applied regardless of whether
+2. **Status checks** (when the status changes): the transition graph
+   (`422 INVALID_STATUS_TRANSITION`), the assignee subset (`403`), then
+   the close reason (`422`). Nothing is written if any fails.
+3. **`resolution_notes`**, if given, is applied regardless of whether
    `status` itself changes (its own `resolution_notes_changed` history
    entry if the value actually changed) - there's no separate
    general-editing endpoint for requests to carry it instead.
-3. **Idempotent no-op on status** - requesting the status a request
+4. **Idempotent no-op on status** - requesting the status a request
    already has writes no `status_changed` entry (`resolution_notes`
-   may still have been applied in step 2).
-4. **Transition-graph validity** (`422 INVALID_STATUS_TRANSITION`) -
-   strictly linear, no skipping a stage and no backward move (FR-019
-   states a single chain with no named exception, unlike Task's own
-   workflow which explicitly names one backward loop and an any-state
-   escape hatch - neither exists here, so neither is invented).
-5. **`assigned`-scope callers are further restricted** to the two
-   "forward progress" moves an assignee drives themselves (`assigned →
-   in_progress`, `in_progress → waiting_for_customer`); resolving and
-   closing are `full`-scope only - this task's own acceptance criterion
-   ("unauthorized users can't close requests").
-6. **Data integrity**: transitioning to `assigned` requires
+   may still have been applied in step 3).
+5. **Data integrity**: transitioning to `assigned` requires
    `assignee_membership_id` to already be set (`422
    INVALID_STATUS_TRANSITION` otherwise) - guards against reaching an
    inconsistent `status=assigned` with no actual assignee through this

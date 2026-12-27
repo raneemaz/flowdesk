@@ -292,37 +292,41 @@ def assign_request(
     return request
 
 
-# FD-037 (FR-019): "New -> Assigned -> In Progress -> Waiting for
-# Customer -> Resolved -> Closed", a single stated chain with no
-# branch or skip mentioned anywhere - unlike Task's workflow (FR-012),
-# which explicitly names one backward loop ("managers can return tasks
-# for revision") and an any-state escape hatch (Cancelled). Neither
-# exists in FR-019's wording, and `RequestStatus` itself (FD-036) has
-# no analogous "cancelled" value, so no such edges are invented here -
-# strict, linear, no skipping a stage. This mirrors how Task's own
-# FD-028 already treated an identically-phrased single-arrow spec
-# sentence (no skip from in_progress straight to completed there
-# either).
+# FD-037 (FR-019): the stated chain "New -> Assigned -> In Progress ->
+# Waiting for Customer -> Resolved -> Closed", plus the four real-life
+# moves the owner approved as decision D3 (F-04, 2026-12-27):
+# - in_progress -> resolved: fixed without needing the customer;
+# - waiting_for_customer -> in_progress: the customer replied;
+# - resolved -> in_progress: reopened, it's still broken;
+# - new/assigned -> closed: spam, duplicate or withdrawn, with a
+#   required reason (_CLOSE_NEEDS_REASON).
+# Closed stays terminal. Any other skip is still refused.
 _REQUEST_TRANSITIONS: dict[RequestStatus, set[RequestStatus]] = {
-    RequestStatus.NEW: {RequestStatus.ASSIGNED},
-    RequestStatus.ASSIGNED: {RequestStatus.IN_PROGRESS},
-    RequestStatus.IN_PROGRESS: {RequestStatus.WAITING_FOR_CUSTOMER},
-    RequestStatus.WAITING_FOR_CUSTOMER: {RequestStatus.RESOLVED},
-    RequestStatus.RESOLVED: {RequestStatus.CLOSED},
+    RequestStatus.NEW: {RequestStatus.ASSIGNED, RequestStatus.CLOSED},
+    RequestStatus.ASSIGNED: {RequestStatus.IN_PROGRESS, RequestStatus.CLOSED},
+    RequestStatus.IN_PROGRESS: {RequestStatus.WAITING_FOR_CUSTOMER, RequestStatus.RESOLVED},
+    RequestStatus.WAITING_FOR_CUSTOMER: {RequestStatus.RESOLVED, RequestStatus.IN_PROGRESS},
+    RequestStatus.RESOLVED: {RequestStatus.CLOSED, RequestStatus.IN_PROGRESS},
     RequestStatus.CLOSED: set(),
 }
 
+# Closing a request nobody worked on needs a stated reason (D3).
+_CLOSE_NEEDS_REASON: set[tuple[RequestStatus, RequestStatus]] = {
+    (RequestStatus.NEW, RequestStatus.CLOSED),
+    (RequestStatus.ASSIGNED, RequestStatus.CLOSED),
+}
+
 # The subset of _REQUEST_TRANSITIONS an `assigned`-scope caller (the
-# request's own assignee) may trigger themselves - the two "forward
-# progress" moves they naturally drive, same shape as Task's own
-# _ASSIGNEE_ALLOWED_TRANSITIONS. Resolving and closing are Owner/
-# Manager/CustomerSupport-only - Section 26's own acceptance criterion
-# ("unauthorized users can't close requests"), generalized here to
-# resolving too (the step immediately before closing), mirroring how
-# Task reserved its own last forward step (-> completed) to full scope.
+# request's own assignee) may trigger themselves: the moves of their
+# own day-to-day work, starting, waiting on the customer, and resuming
+# when the customer replies. Resolving, closing (early or not) and
+# reopening stay Owner/Manager/CustomerSupport-only - Section 26's
+# "unauthorized users can't close requests", generalized to resolving,
+# and D3's "reopen: Owner, Manager or Support".
 _ASSIGNEE_ALLOWED_TRANSITIONS: set[tuple[RequestStatus, RequestStatus]] = {
     (RequestStatus.ASSIGNED, RequestStatus.IN_PROGRESS),
     (RequestStatus.IN_PROGRESS, RequestStatus.WAITING_FOR_CUSTOMER),
+    (RequestStatus.WAITING_FOR_CUSTOMER, RequestStatus.IN_PROGRESS),
 }
 
 
@@ -335,6 +339,7 @@ def update_request_status(
     actor_membership_id: uuid.UUID,
     new_status: RequestStatus,
     resolution_notes: str | None,
+    reason: str | None = None,
 ) -> CustomerRequest:
     """FD-037. Checked in this order, mirroring
     app.tasks.service.update_task_status exactly:
@@ -359,6 +364,36 @@ def update_request_status(
     if not check_scope_allows(scope, caller_id=caller_membership_id, assignee_id=request.assignee_membership_id):
         raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
 
+    reason = reason.strip() if reason is not None else None
+    reason = reason or None
+    previous_status = request.status
+    if new_status != previous_status:
+        # Graph and role checks come before anything is written,
+        # including resolution_notes below (F-04).
+        if new_status not in _REQUEST_TRANSITIONS.get(previous_status, set()):
+            raise APIError(
+                f"Cannot transition a request from '{previous_status.value}' to '{new_status.value}'.",
+                status_code=422,
+                code="INVALID_STATUS_TRANSITION",
+                details={"status": f"no such transition from {previous_status.value}"},
+            )
+        if scope == PermissionScope.ASSIGNED and (previous_status, new_status) not in _ASSIGNEE_ALLOWED_TRANSITIONS:
+            raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
+        if (previous_status, new_status) in _CLOSE_NEEDS_REASON and reason is None:
+            raise APIError(
+                "Say why this request is being closed before anyone worked on it.",
+                status_code=422,
+                code="VALIDATION_ERROR",
+                details={"reason": "required to close a new or assigned request"},
+            )
+    elif reason is not None:
+        raise APIError(
+            "A reason can only be given with a status change.",
+            status_code=422,
+            code="VALIDATION_ERROR",
+            details={"reason": "only accepted with a status change"},
+        )
+
     history_entries = []
 
     if resolution_notes is not None and resolution_notes != request.resolution_notes:
@@ -374,19 +409,7 @@ def update_request_status(
         )
         request.resolution_notes = resolution_notes
 
-    previous_status = request.status
     if new_status != previous_status:
-        if new_status not in _REQUEST_TRANSITIONS.get(previous_status, set()):
-            raise APIError(
-                f"Cannot transition a request from '{previous_status.value}' to '{new_status.value}'.",
-                status_code=422,
-                code="INVALID_STATUS_TRANSITION",
-                details={"status": f"no such transition from {previous_status.value}"},
-            )
-
-        if scope == PermissionScope.ASSIGNED and (previous_status, new_status) not in _ASSIGNEE_ALLOWED_TRANSITIONS:
-            raise APIError("You do not have permission to do this.", status_code=403, code="FORBIDDEN")
-
         # Data integrity: `assigned` status implies a real assignee -
         # normally set together by assign_request's own auto-advance,
         # but this endpoint is a separate path that could otherwise
@@ -410,6 +433,17 @@ def update_request_status(
                 new_value=new_status.value,
             )
         )
+        if reason is not None:
+            history_entries.append(
+                RequestHistory(
+                    organization_id=organization_id,
+                    request_id=request.id,
+                    actor_membership_id=actor_membership_id,
+                    event_type="close_reason" if new_status == RequestStatus.CLOSED else "status_reason",
+                    previous_value=None,
+                    new_value=reason,
+                )
+            )
         if new_status == RequestStatus.RESOLVED:
             log_activity(
                 organization_id,

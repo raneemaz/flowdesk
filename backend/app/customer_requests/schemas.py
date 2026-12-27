@@ -72,6 +72,11 @@ class UpdateCustomerRequestStatusRequest(BaseModel):
 
     status: RequestStatus
     resolution_notes: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
+    # F-04 (decision D3): why a request is being closed before anyone
+    # worked on it (spam, duplicate, withdrawn). Required for new/
+    # assigned -> closed, optional on any other real status change, and
+    # refused without one. Recorded in the request's history.
+    reason: str | None = Field(default=None, max_length=FREE_TEXT_MAX_LENGTH)
 
 
 class CreateRequestCommentRequest(BaseModel):

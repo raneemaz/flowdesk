@@ -95,10 +95,15 @@ export function updateRequestStatus(
   status: RequestStatus,
   csrfToken: string,
   resolutionNotes?: string | null,
+  /** F-04: why a new/assigned request is being closed (required there). */
+  reason?: string,
 ): Promise<CustomerRequestPublic> {
+  const body: Record<string, unknown> = { status };
+  if (resolutionNotes !== undefined) body.resolution_notes = resolutionNotes;
+  if (reason !== undefined) body.reason = reason;
   return apiFetch<CustomerRequestPublic>(`/organizations/${organizationId}/customer-requests/${requestId}/status`, {
     method: "PATCH",
-    body: resolutionNotes !== undefined ? { status, resolution_notes: resolutionNotes } : { status },
+    body,
     csrfToken,
   });
 }
